@@ -39,12 +39,12 @@
 ## インストール
 
 ```bash
-git clone https://github.com/magcho/conference-movie-cut-tools.git
-uv tool install --editable ./conference-movie-cut-tools
+git clone https://github.com/magcho/confcut.git
+uv tool install --editable ./confcut
 confcut --help
 ```
 
-`uv tool install` すると `confcut` コマンドがどこからでも使えます。入れたくない場合は `uv run --project ./conference-movie-cut-tools confcut ...` でも動きます。
+`uv tool install` すると `confcut` コマンドがどこからでも使えます。入れたくない場合は `uv run --project ./confcut confcut ...` でも動きます。
 初回の文字起こしでモデル（約1.6GB）がダウンロードされます。
 
 ## 使い方の流れ
