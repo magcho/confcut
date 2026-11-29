@@ -1,0 +1,20 @@
+{
+  "name": "Example Conf 2026 Track A",
+  "video": "../raw/20260415093000.mp4",
+  "recording_start": "09:30:00",
+  "timetable": "timetable.json",
+  "audio": {
+    "files": ["../raw/rec.wav", "../raw/rec-1.wav", "../raw/rec-2.wav"],
+    "offset": "auto"
+  },
+  "layout": { "enabled": true, "crop": [340, 620, 1550, 420], "ref_time": "10:20" },
+  "caption": { "crop": [1520, 170, 0, 880] },
+  "transcribe": { "language": "ja", "prompt": "Example Conf 2026 の講演です。" },
+  "export": {
+    "lufs": -16.0,
+    "filename": "{id}_{title}",
+    "video_filters": {
+      "s02": "split[a][b];[b]crop=1502:844:24:32,format=rgb24,lut3d=file=colorfix.cube[c];[a][c]overlay=24:32,format=yuv420p"
+    }
+  }
+}

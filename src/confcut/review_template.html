@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>切り出し確認</title>
+<style>
+  :root { --bg:#f6f6f4; --card:#fff; --fg:#1d1d1b; --muted:#6b6b66; --line:#e2e2dd; --accent:#2f6fde; --warn:#c2410c;
+          --wave:#5b8def; --cut:#e11d48; --head:#111; --lane:#eef1f7; --keep:rgba(47,111,222,.10); }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161615; --card:#21211f; --fg:#ececea; --muted:#9a9a94; --line:#33332f; --accent:#7aa7ff; --warn:#fb923c;
+          --wave:#7aa7ff; --cut:#fb7185; --head:#fff; --lane:#2a2d35; --keep:rgba(122,167,255,.12); } }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 -apple-system, "Hiragino Sans", sans-serif; }
+  header { position:sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--line); padding:10px 16px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; flex:1; min-width:240px; }
+  .keys { color:var(--muted); font-size:12px; }
+  .keys kbd { font:11px ui-monospace, monospace; border:1px solid var(--line); border-radius:4px; padding:0 4px; background:var(--card); }
+  button { font:inherit; border:1px solid var(--line); background:var(--card); color:var(--fg); border-radius:6px; padding:3px 9px; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  main { max-width:1500px; margin:0 auto; padding:16px; display:grid; gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .card.off { opacity:.5; }
+  .head { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; }
+  .id { font-family:ui-monospace, monospace; color:var(--muted); }
+  .title { font-weight:600; font-size:15px; }
+  .meta { color:var(--muted); }
+  .dur.warn { color:var(--warn); font-weight:600; }
+  .pair { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:10px; }
+  @media (max-width: 1000px) { .pair { grid-template-columns:1fr; } }
+  .side { outline:none; border:2px solid transparent; border-radius:8px; padding:4px; }
+  .side:focus-within, .side.focus { border-color:var(--accent); }
+  video { width:100%; border-radius:6px; background:#000; display:block; }
+  .ctl { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin:6px 0; }
+  .ctl input { font:inherit; font-weight:600; width:8.2em; font-variant-numeric:tabular-nums; background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:2px 6px; }
+  .ctl .pos { font-variant-numeric:tabular-nums; color:var(--muted); min-width:9em; }
+  canvas.tl { width:100%; height:132px; display:block; border-radius:6px; background:var(--lane); cursor:crosshair; touch-action:none; }
+  .zoom { display:flex; gap:6px; align-items:center; font-size:12px; color:var(--muted); margin-top:4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">切り出し確認</h1>
+  <span class="keys">
+    <kbd>Space</kbd> 再生/停止 · <kbd>←</kbd><kbd>→</kbd> 1フレーム · <kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> 1秒 ·
+    <kbd>I</kbd> 開始に設定 · <kbd>O</kbd> 終了に設定 · <kbd>Z</kbd> 切り位置へ · ホイールでズーム、Shift+ホイールで移動、赤線はドラッグ可
+  </span>
+  <span class="meta" id="status"></span>
+  <button id="save" title="サーバーに保存できないときの予備">JSON をダウンロード</button>
+</header>
+<main id="list"></main>
+<script>
+const DATA = __DATA__;
+const REC0 = __REC0__;
+const TITLE = __TITLE__;
+const FPS = __FPS_NUM__ / __FPS_DEN__;
+const PEAK_HZ = 100;
+document.title = `${TITLE} 切り出し確認`;
+document.getElementById("title").textContent = document.title;
+// segments_final.json の内容を id ごとに引き継ぐ。自動値が変わった項目は、手で直していなければ新しい自動値を使う
+let state = DATA.map(s => {
+  const st = { id: s.id, start: s.start, end: s.end, enabled: !s.skipped, autoStart: s.start, autoEnd: s.end };
+  const sv = s.saved;
+  if (!sv) return st;
+  const pick = (k, auto) => (sv[auto] != null && sv[auto] !== st[auto] && sv[k] === sv[auto]) ? st[k] : sv[k];
+  return { ...st, start: pick("start", "autoStart"), end: pick("end", "autoEnd") };
+});
+const payload = () => DATA.map((s, i) => ({ id: s.id, title: s.title, speaker: s.speaker, start: state[i].start, end: state[i].end,
+  start_clock: clock(state[i].start), end_clock: clock(state[i].end), autoStart: s.start, autoEnd: s.end })).filter((_, i) => state[i].enabled);
+const status = document.getElementById("status");
+let saveTimer = null;
+// 変更のたびに少し待ってからサーバー経由で segments_final.json に書く
+const persist = () => {
+  clearTimeout(saveTimer);
+  status.textContent = "保存待ち…";
+  saveTimer = setTimeout(async () => {
+    try {
+      const r = await fetch("save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload()) });
+      if (!r.ok) throw new Error(r.status);
+      status.textContent = "segments_final.json に保存しました " + new Date().toLocaleTimeString();
+    } catch (e) {
+      status.textContent = "保存できませんでした（confcut review で開いていますか？）右のボタンで JSON をダウンロードできます";
+    }
+  }, 400);
+};
+
+const pad = n => String(n).padStart(2, "0");
+// 録画内秒 → 時刻 HH:MM:SS.ff（ff はフレーム番号）
+const clock = (sec, frames = true) => {
+  // 切り位置はフレーム単位に丸めてあるので、秒の端数も最も近いフレーム番号で表す（29.97fps でも 45.00 が 44.29 にならないように）
+  const x = REC0 + sec;
+  let s = Math.floor(x), ff = Math.round((x - s) * FPS);
+  if (ff >= Math.round(FPS)) { s += 1; ff = 0; }
+  const base = `${pad(s / 3600 | 0)}:${pad((s % 3600) / 60 | 0)}:${pad(s % 60)}`;
+  return frames ? `${base}.${pad(ff)}` : base;
+};
+const parseClock = str => {
+  const m = str.trim().match(/^(\d+):(\d+):(\d+)(?:\.(\d+))?$/);
+  if (!m) return null;
+  return +m[1] * 3600 + +m[2] * 60 + +m[3] + (m[4] ? +m[4] / FPS : 0) - REC0;
+};
+const snapFrame = sec => Math.round(sec * FPS) / FPS;
+const el = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, attrs); kids.forEach(k => e.append(k)); return e; };
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+let activeSide = null;
+
+function side(s, st, which, card) {
+  const base = s[`clip_${which}_base`];
+  const clipName = s[`clip_${which}`].replace(/\.mp4$/, "");
+  const video = el("video", { src: s[`clip_${which}`], preload: "auto", muted: false });
+  video.addEventListener("loadedmetadata", () => { video.currentTime = st[which] - base; draw(); });
+  const canvas = el("canvas", { className: "tl" });
+  const ctx = canvas.getContext("2d");
+  const strip = new Image(); strip.src = `${clipName}_strip.jpg`; strip.onload = () => draw();
+  let peaks = null;
+  fetch(`${clipName}_peaks.json`).then(r => r.json()).then(p => { peaks = p; draw(); });
+  const words = s[`text_${which}`];
+
+  const span = () => video.duration || 60;
+  // 表示範囲（クリップ内秒）
+  let view = { from: 0, to: 60 };
+  const fitView = () => { const c = st[which] - base; view = { from: Math.max(0, c - 15), to: Math.min(span(), c + 15) }; };
+  fitView();
+  video.addEventListener("loadedmetadata", () => { fitView(); draw(); });
+
+  const val = el("input", { title: "HH:MM:SS.ff で直接入力（Enter）" });
+  const pos = el("span", { className: "pos" });
+  const note = el("span", { className: "meta" });
+  val.addEventListener("change", () => {
+    const t = parseClock(val.value);
+    if (t === null) { render(); return; }
+    setCut(t);
+  });
+
+  function setCut(absSec) {
+    st[which] = Math.round(snapFrame(absSec) * 1000) / 1000;
+    const off = st[which] - base;
+    note.textContent = off < 0 || off > span() ? "※プレビュー範囲外（confcut review を開き直すとこの位置を中心に作り直します）" : "";
+    persist(); render();
+  }
+  function render() { val.value = clock(st[which]); card.update(); draw(); }
+
+  const H = { strip: 54, wave: 52, lane: 26 };
+  function draw() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (canvas.width !== w * dpr) { canvas.width = w * dpr; canvas.height = h * dpr; }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const x = t => (t - view.from) / (view.to - view.from) * w;
+    const dur = view.to - view.from;
+
+    // サムネ帯（1秒ごとの画像を時間軸に合わせて並べる）
+    if (strip.complete && strip.naturalWidth) {
+      const tw = strip.naturalWidth / 60, th = strip.naturalHeight;
+      const cellW = H.strip * tw / th;
+      for (let t = Math.floor(view.from); t < view.to; t++) {
+        const px = x(t), pw = Math.max(x(t + 1) - px, 1);
+        for (let k = 0; k * cellW < pw; k++) {
+          ctx.drawImage(strip, t * tw, 0, tw, th, px + k * cellW, 0, Math.min(cellW, pw - k * cellW), H.strip);
+        }
+      }
+    }
+    // 波形
+    const wy = H.strip, mid = wy + H.wave / 2;
+    ctx.fillStyle = css("--wave");
+    if (peaks) {
+      for (let px = 0; px < w; px++) {
+        const a = Math.floor((view.from + px / w * dur) * PEAK_HZ), b = Math.max(a + 1, Math.floor((view.from + (px + 1) / w * dur) * PEAK_HZ));
+        let m = 0; for (let i = a; i < b && i < peaks.length; i++) m = Math.max(m, peaks[i]);
+        const amp = m / 255 * (H.wave / 2 - 2);
+        ctx.fillRect(px, mid - amp, 1, amp * 2 || 1);
+      }
+    }
+    // 文字起こしレーン
+    const ly = H.strip + H.wave;
+    ctx.font = "11px -apple-system, 'Hiragino Sans', sans-serif";
+    ctx.textBaseline = "middle";
+    words.forEach((seg, i) => {
+      const a = x(seg.start - base), b = x(seg.end - base);
+      if (b < 0 || a > w) return;
+      ctx.fillStyle = i % 2 ? "rgba(127,127,127,.18)" : "rgba(127,127,127,.30)";
+      ctx.fillRect(a, ly + 2, Math.max(b - a - 1, 1), H.lane - 4);
+      ctx.save(); ctx.beginPath(); ctx.rect(a, ly, Math.max(b - a - 2, 0), H.lane); ctx.clip();
+      ctx.fillStyle = css("--fg"); ctx.fillText(seg.text, a + 3, ly + H.lane / 2); ctx.restore();
+    });
+    // 目盛り
+    const tickStep = [0.1, 0.5, 1, 2, 5, 10].find(s => dur / s <= 30) || 10;
+    ctx.fillStyle = css("--muted"); ctx.strokeStyle = "rgba(127,127,127,.5)";
+    for (let t = Math.ceil(view.from / tickStep) * tickStep; t <= view.to; t += tickStep) {
+      const px = Math.round(x(t)) + .5;
+      ctx.beginPath(); ctx.moveTo(px, wy); ctx.lineTo(px, wy + 5); ctx.stroke();
+    }
+    // 使う側を薄く塗る
+    const c = x(st[which] - base);
+    ctx.fillStyle = css("--keep");
+    if (which === "start") ctx.fillRect(c, 0, w - c, h); else ctx.fillRect(0, 0, c, h);
+    // 切り位置（赤）と再生位置（黒）
+    ctx.fillStyle = css("--cut"); ctx.fillRect(c - 1, 0, 3, h);
+    ctx.beginPath(); ctx.moveTo(c - 6, 0); ctx.lineTo(c + 7, 0); ctx.lineTo(c + .5, 8); ctx.fill();
+    const p = x(video.currentTime);
+    ctx.fillStyle = css("--head"); ctx.fillRect(p - .5, 0, 1.5, h);
+    pos.textContent = "再生位置 " + clock(base + video.currentTime);
+  }
+
+  // マウス操作：赤線付近はドラッグで切り位置、それ以外はシーク
+  let drag = null;
+  const tAt = ev => { const r = canvas.getBoundingClientRect(); return view.from + (ev.clientX - r.left) / r.width * (view.to - view.from); };
+  canvas.addEventListener("pointerdown", ev => {
+    activate();
+    const r = canvas.getBoundingClientRect();
+    const cx = (st[which] - base - view.from) / (view.to - view.from) * r.width;
+    drag = Math.abs(ev.clientX - r.left - cx) < 8 ? "cut" : "seek";
+    canvas.setPointerCapture(ev.pointerId);
+    move(ev);
+  });
+  const move = ev => {
+    if (!drag) return;
+    const t = Math.min(Math.max(tAt(ev), 0), span());
+    if (drag === "cut") { st[which] = Math.round(snapFrame(base + t) * 1000) / 1000; render(); video.currentTime = t; }
+    else { video.currentTime = t; draw(); }
+  };
+  canvas.addEventListener("pointermove", move);
+  canvas.addEventListener("pointerup", () => { if (drag === "cut") setCut(st[which]); drag = null; });
+  canvas.addEventListener("wheel", ev => {
+    ev.preventDefault();
+    const dur = view.to - view.from;
+    if (ev.shiftKey || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) {
+      const d = (ev.deltaX || ev.deltaY) / canvas.clientWidth * dur;
+      const from = Math.min(Math.max(view.from + d, 0), span() - dur);
+      view = { from, to: from + dur };
+    } else {
+      const t = tAt(ev), k = Math.exp(ev.deltaY * 0.002);
+      const nd = Math.min(Math.max(dur * k, 1), span());
+      let from = t - (t - view.from) * nd / dur;
+      from = Math.min(Math.max(from, 0), span() - nd);
+      view = { from, to: from + nd };
+    }
+    draw();
+  }, { passive: false });
+
+  // 再生中は描画を更新
+  const loop = () => { draw(); if (!video.paused) requestAnimationFrame(loop); };
+  video.addEventListener("play", loop);
+  video.addEventListener("seeked", draw);
+  video.addEventListener("timeupdate", draw);
+
+  const wrap = el("div", { className: "side", tabIndex: 0 });
+  function activate() { if (activeSide && activeSide !== api) activeSide.wrap.classList.remove("focus"); activeSide = api; wrap.classList.add("focus"); }
+  wrap.addEventListener("focus", activate);
+  const step = d => { video.pause(); video.currentTime = Math.min(Math.max(video.currentTime + d, 0), span()); };
+  const keepInView = () => {
+    const t = video.currentTime, dur = view.to - view.from;
+    if (t < view.from || t > view.to) { const from = Math.min(Math.max(t - dur / 2, 0), span() - dur); view = { from, to: from + dur }; }
+  };
+  const api = {
+    wrap,
+    key(ev) {
+      const k = ev.key.toLowerCase();
+      if (k === " ") { video.paused ? video.play() : video.pause(); }
+      else if (k === "arrowleft") step(ev.shiftKey ? -1 : -1 / FPS);
+      else if (k === "arrowright") step(ev.shiftKey ? 1 : 1 / FPS);
+      else if ((k === "i" && which === "start") || (k === "o" && which === "end")) setCut(base + video.currentTime);
+      else if (k === "z") { video.currentTime = st[which] - base; }
+      else return false;
+      keepInView(); draw();
+      return true;
+    },
+  };
+
+  const ctl = el("div", { className: "ctl" },
+    el("span", { textContent: which === "start" ? "開始" : "終了" }), val,
+    el("button", { textContent: "再生位置を" + (which === "start" ? "開始" : "終了") + "に", onclick: () => setCut(base + video.currentTime) }),
+    el("button", { textContent: "▶ 切り位置から", onclick: () => { video.currentTime = Math.max(0, st[which] - base - (which === "end" ? 3 : 0)); video.play(); } }),
+    el("button", { textContent: "自動値に戻す", onclick: () => setCut(s[which]) }),
+    pos, note);
+  const zoom = el("div", { className: "zoom" },
+    el("button", { textContent: "全体", onclick: () => { view = { from: 0, to: span() }; draw(); } }),
+    el("button", { textContent: "±15秒", onclick: () => { fitView(); draw(); } }),
+    el("button", { textContent: "±2秒", onclick: () => { const c = st[which] - base; view = { from: Math.max(0, c - 2), to: Math.min(span(), c + 2) }; draw(); } }));
+  wrap.append(video, ctl, canvas, zoom);
+  wrap.addEventListener("click", activate);
+  new ResizeObserver(draw).observe(canvas);
+  render();
+  return wrap;
+}
+
+document.addEventListener("keydown", ev => {
+  if (!activeSide || ev.target.tagName === "INPUT" || ev.metaKey || ev.ctrlKey) return;
+  if (activeSide.key(ev)) ev.preventDefault();
+});
+
+const list = document.getElementById("list");
+DATA.forEach((s, i) => {
+  const st = state[i];
+  const card = el("section", { className: "card" });
+  const dur = el("span", { className: "dur" });
+  const chk = el("input", { type: "checkbox", checked: st.enabled, onchange: () => { st.enabled = chk.checked; persist(); card.update(); } });
+  card.update = () => {
+    const min = (st.end - st.start) / 60;
+    dur.textContent = `${min.toFixed(1)}分`;
+    // 予定の長さ（タイムテーブルの枠から計算）から大きく外れたら色を変える
+    const exp = s.expected_min;
+    dur.title = exp ? `予定 約${exp.toFixed(0)}分` : "";
+    dur.classList.toggle("warn", !!exp && (min < exp * 0.5 || min > exp * 1.25));
+    card.classList.toggle("off", !st.enabled);
+  };
+  card.append(
+    el("div", { className: "head" },
+      el("label", {}, chk, " 書き出す"),
+      el("span", { className: "id", textContent: s.id }),
+      el("span", { className: "title", textContent: s.title }),
+      el("span", { className: "meta", textContent: s.speaker }), dur),
+    el("div", { className: "pair" }, side(s, st, "start", card), side(s, st, "end", card)));
+  list.append(card);
+});
+
+document.getElementById("save").onclick = () => {
+  const a = el("a", { href: URL.createObjectURL(new Blob([JSON.stringify(payload(), null, 1)], { type: "application/json" })), download: "segments_final.json" });
+  a.click();
+};
+</script>
+</body>
+</html>

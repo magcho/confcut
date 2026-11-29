@@ -1,0 +1,21 @@
+{
+  "event": "Example Conf 2026",
+  "blocks": [
+    { "start": "10:00", "end": "10:10", "kind": "opening",
+      "talks": [{ "id": "opening", "title": "オープニング", "speaker": "" }] },
+    { "start": "10:10", "end": "10:55", "talks": [
+      { "id": "s01", "title": "型で設計を語る", "speaker": "山田 太郎 / taro" },
+      { "id": "s02", "title": "ビルドを速くする10の方法", "speaker": "鈴木 花子" }
+    ]},
+    { "start": "11:10", "end": "11:20", "kind": "sponsor", "talks": [
+      { "id": "sp01", "title": "スポンサーセッション", "speaker": "佐藤 次郎" }
+    ]},
+    { "start": "13:00", "end": "13:30", "kind": "lt", "talks": [
+      { "id": "lt01", "title": "LT その1", "speaker": "田中" },
+      { "id": "lt02", "title": "LT その2", "speaker": "高橋" },
+      { "id": "lt03", "title": "LT その3", "speaker": "伊藤", "minutes": 5 }
+    ]},
+    { "start": "17:00", "end": "17:10", "kind": "closing",
+      "talks": [{ "id": "closing", "title": "クロージング", "speaker": "" }] }
+  ]
+}
