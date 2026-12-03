@@ -1,0 +1,21 @@
+Output "@WORK@/footage/analyze.mp4"
+Source "@PROMO@/tapes/common.tape"
+Set Framerate 30
+Hide
+Type "env -i HOME=/tmp TERM=xterm-256color LANG=ja_JP.UTF-8 PATH=/usr/bin:/bin bash --noprofile --norc"
+Enter
+Type "PS1='\[\e[1;35m\]democonf\[\e[0m\] $ '; cd @WORK@/myconf; confcut() { @PY@ @PROMO@/capture.py play @WORK@/footage/analyze_rec.json @REPLAY@; }; clear"
+Enter
+Sleep 500ms
+Show
+Sleep 1s
+Type "head -9 timetable.json"
+Sleep 400ms
+Enter
+Sleep 3s
+Ctrl+L
+Sleep 300ms
+Type "confcut analyze --no-transcribe"
+Sleep 500ms
+Enter
+Sleep 26s

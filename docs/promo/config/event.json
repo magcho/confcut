@@ -1,0 +1,39 @@
+{
+  "name": "Demo Conf 2026",
+  "video": "../raw/20261205095830.mp4",
+  "recording_start": "09:58:30",
+  "timetable": "timetable.json",
+  "audio": {
+    "files": [
+      "../raw/rec.wav",
+      "../raw/rec-1.wav"
+    ],
+    "offset": "auto"
+  },
+  "layout": {
+    "enabled": true,
+    "crop": [
+      390,
+      830,
+      1500,
+      30
+    ],
+    "ref_time": "10:08:00"
+  },
+  "caption": {
+    "crop": [
+      1920,
+      170,
+      0,
+      880
+    ]
+  },
+  "transcribe": {
+    "language": "ja",
+    "prompt": "Demo Conf 2026 の講演です。"
+  },
+  "export": {
+    "lufs": -16.0,
+    "filename": "{id}_{title}"
+  }
+}
