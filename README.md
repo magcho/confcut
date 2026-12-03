@@ -22,6 +22,8 @@
 - [確認画面の操作](#確認画面の操作)
 - [書き出しのオプション](#書き出しのオプション)
 - [よくある質問・トラブル](#よくある質問トラブル)
+- [開発](#開発)
+- [ライセンス](#ライセンス)
 - 詳しい資料
   - [設定ファイルの書き方（event.json / timetable.json）](docs/configuration.md)
   - [仕組みと調整のコツ](docs/how-it-works.md)
@@ -273,3 +275,15 @@ confcut export --audio-source video  # 外部音声があっても録画の音�
 | `segments_final.json` | 確認画面で調整した区間 |
 | `review/` | 確認画面とプレビュー動画 |
 | `out/` | 書き出した動画 |
+
+## 開発
+
+```bash
+uv sync                # 開発用の pytest / ruff も入ります
+uv run pytest          # テスト（ffmpeg や OCR を使わない部分）
+uv run ruff check .    # lint
+```
+
+## ライセンス
+
+[MIT](LICENSE)

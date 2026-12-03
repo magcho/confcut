@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(sys.argv[1]).resolve()  # 作業フォルダ
 FOOT, SC = ROOT / "footage", ROOT / "scenes"
@@ -307,7 +307,6 @@ def s_cta(path, dur):
     for fi in range(int(dur * FPS)):
         t = fi / FPS
         im = Image.new("RGB", (W, H), BG)
-        d = ImageDraw.Draw(im)
         k = ease(t / 0.8)
         ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         od = ImageDraw.Draw(ov)
@@ -353,7 +352,7 @@ def build(only=None):
     durs = [float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(f)],
                                  capture_output=True, text=True).stdout) for f in files]
     inputs, chain, last, off, X = [], [], "0:v", 0.0, 0.35
-    for i, f in enumerate(files):
+    for f in files:
         inputs += ["-i", str(f)]
     for i in range(1, len(files)):
         off += durs[i - 1] - X
