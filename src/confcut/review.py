@@ -2,6 +2,7 @@
 画面での調整は自動で segments_final.json に保存される（サーバー経由）。"""
 import functools
 import json
+import math
 import threading
 import wave
 import webbrowser
@@ -29,12 +30,18 @@ def build(p):
         sr = w.getframerate()
         audio = np.frombuffer(w.readframes(w.getnframes()), np.int16)
 
+    fps = p.video_info["fps"]
+
     def make_clip(name, center):
-        base = max(0.0, round(center - win))
-        stem = f"{name}_{int(base)}"
+        # 元動画のフレーム境界から切り出す。こうするとクリップ内の時刻 + base がそのまま元動画のフレーム時刻になる
+        # （整数秒から切ると、29.97fps などではクリップのフレームが元動画とフレーム未満ずれる）
+        n0 = max(0, math.floor((center - win) * fps))
+        base = n0 / fps
+        stem = f"{name}_f{n0}"
         path = clips / f"{stem}.mp4"
         if not path.exists():
-            run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{base:.2f}", "-t", f"{2 * win}",
+            # 切り捨てて書くことで、丸め誤差で先頭フレーム n0 を落とさないようにする
+            run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{math.floor(base * 1e6) / 1e6:.6f}", "-t", f"{2 * win}",
                  "-i", str(p.video), "-vf", "scale=640:-2", "-c:v", "h264_videotoolbox", "-b:v", "1500k",
                  "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(path)])
         strip = clips / f"{stem}_strip.jpg"

@@ -60,7 +60,9 @@ let state = DATA.map(s => {
   const st = { id: s.id, start: s.start, end: s.end, enabled: !s.skipped, autoStart: s.start, autoEnd: s.end };
   const sv = s.saved;
   if (!sv) return st;
-  const pick = (k, auto) => (sv[auto] != null && sv[auto] !== st[auto] && sv[k] === sv[auto]) ? st[k] : sv[k];
+  // 半フレーム未満の差は同じ位置とみなす（以前の版は「自動値に戻す」でもフレームに丸めて保存していた）
+  const same = (a, b) => a != null && b != null && Math.abs(a - b) < 0.5 / FPS;
+  const pick = (k, auto) => (sv[auto] != null && !same(sv[auto], st[auto]) && same(sv[k], sv[auto])) ? st[k] : sv[k];
   return { ...st, start: pick("start", "autoStart"), end: pick("end", "autoEnd") };
 });
 const payload = () => DATA.map((s, i) => ({ id: s.id, title: s.title, speaker: s.speaker, start: state[i].start, end: state[i].end,
@@ -83,10 +85,16 @@ const persist = () => {
 };
 
 const pad = n => String(n).padStart(2, "0");
+// 元動画のフレーム番号（録画先頭が 0）とその時刻。切り位置は frameSec(n) で持つ
+const cutFrame = sec => Math.round(sec * FPS);  // 切り位置のフレーム（保存値は ms に丸めてあるので最も近いもの）
+const frameSec = n => Math.round(n / FPS * 1000) / 1000;
+// 再生位置に今映っているフレーム。クリップは元動画のフレーム境界から切り出してあるので、base + currentTime がそのまま元動画の時刻になる
+const headFrame = abs => Math.floor(abs * FPS + 0.01);
 // 録画内秒 → 時刻 HH:MM:SS.ff（ff はフレーム番号）
 const clock = (sec, frames = true) => {
-  // 切り位置はフレーム単位に丸めてあるので、秒の端数も最も近いフレーム番号で表す（29.97fps でも 45.00 が 44.29 にならないように）
-  const x = REC0 + sec;
+  // 秒の端数は最も近いフレーム番号で表す（29.97fps でも 45.00 が 44.29 にならないように）。
+  // 切り位置も再生位置も同じフレーム時刻から表示するので、両者の表示が食い違わない
+  const x = REC0 + cutFrame(sec) / FPS;
   let s = Math.floor(x), ff = Math.round((x - s) * FPS);
   if (ff >= Math.round(FPS)) { s += 1; ff = 0; }
   const base = `${pad(s / 3600 | 0)}:${pad((s % 3600) / 60 | 0)}:${pad(s % 60)}`;
@@ -97,7 +105,6 @@ const parseClock = str => {
   if (!m) return null;
   return +m[1] * 3600 + +m[2] * 60 + +m[3] + (m[4] ? +m[4] / FPS : 0) - REC0;
 };
-const snapFrame = sec => Math.round(sec * FPS) / FPS;
 const el = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, attrs); kids.forEach(k => e.append(k)); return e; };
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
@@ -107,7 +114,10 @@ function side(s, st, which, card) {
   const base = s[`clip_${which}_base`];
   const clipName = s[`clip_${which}`].replace(/\.mp4$/, "");
   const video = el("video", { src: s[`clip_${which}`], preload: "auto", muted: false });
-  video.addEventListener("loadedmetadata", () => { video.currentTime = st[which] - base; draw(); });
+  // フレーム n を表示する。境界ちょうどだとどちらのフレームが出るか曖昧なので、少し内側に止める
+  const seekFrame = n => { video.currentTime = Math.min(Math.max((n + 0.3) / FPS - base, 0), span()); };
+  const playheadFrame = () => headFrame(base + video.currentTime);
+  video.addEventListener("loadedmetadata", () => { seekFrame(cutFrame(st[which])); draw(); });
   const canvas = el("canvas", { className: "tl" });
   const ctx = canvas.getContext("2d");
   const strip = new Image(); strip.src = `${clipName}_strip.jpg`; strip.onload = () => draw();
@@ -128,11 +138,12 @@ function side(s, st, which, card) {
   val.addEventListener("change", () => {
     const t = parseClock(val.value);
     if (t === null) { render(); return; }
-    setCut(t);
+    setCut(frameSec(cutFrame(t)));
   });
 
+  // absSec はフレーム時刻（frameSec）か自動値。ここでは丸めない
   function setCut(absSec) {
-    st[which] = Math.round(snapFrame(absSec) * 1000) / 1000;
+    st[which] = absSec;
     const off = st[which] - base;
     note.textContent = off < 0 || off > span() ? "※プレビュー範囲外（confcut review を開き直すとこの位置を中心に作り直します）" : "";
     persist(); render();
@@ -199,7 +210,7 @@ function side(s, st, which, card) {
     ctx.beginPath(); ctx.moveTo(c - 6, 0); ctx.lineTo(c + 7, 0); ctx.lineTo(c + .5, 8); ctx.fill();
     const p = x(video.currentTime);
     ctx.fillStyle = css("--head"); ctx.fillRect(p - .5, 0, 1.5, h);
-    pos.textContent = "再生位置 " + clock(base + video.currentTime);
+    pos.textContent = "再生位置 " + clock(frameSec(playheadFrame()));
   }
 
   // マウス操作：赤線付近はドラッグで切り位置、それ以外はシーク
@@ -216,8 +227,9 @@ function side(s, st, which, card) {
   const move = ev => {
     if (!drag) return;
     const t = Math.min(Math.max(tAt(ev), 0), span());
-    if (drag === "cut") { st[which] = Math.round(snapFrame(base + t) * 1000) / 1000; render(); video.currentTime = t; }
-    else { video.currentTime = t; draw(); }
+    const n = headFrame(base + t);
+    if (drag === "cut") { st[which] = frameSec(n); render(); seekFrame(n); }
+    else { seekFrame(n); draw(); }
   };
   canvas.addEventListener("pointermove", move);
   canvas.addEventListener("pointerup", () => { if (drag === "cut") setCut(st[which]); drag = null; });
@@ -247,7 +259,8 @@ function side(s, st, which, card) {
   const wrap = el("div", { className: "side", tabIndex: 0 });
   function activate() { if (activeSide && activeSide !== api) activeSide.wrap.classList.remove("focus"); activeSide = api; wrap.classList.add("focus"); }
   wrap.addEventListener("focus", activate);
-  const step = d => { video.pause(); video.currentTime = Math.min(Math.max(video.currentTime + d, 0), span()); };
+  // d フレーム動かす（停止中は常にフレームの上に止める）
+  const step = d => { video.pause(); seekFrame(playheadFrame() + d); };
   const keepInView = () => {
     const t = video.currentTime, dur = view.to - view.from;
     if (t < view.from || t > view.to) { const from = Math.min(Math.max(t - dur / 2, 0), span() - dur); view = { from, to: from + dur }; }
@@ -257,10 +270,10 @@ function side(s, st, which, card) {
     key(ev) {
       const k = ev.key.toLowerCase();
       if (k === " ") { video.paused ? video.play() : video.pause(); }
-      else if (k === "arrowleft") step(ev.shiftKey ? -1 : -1 / FPS);
-      else if (k === "arrowright") step(ev.shiftKey ? 1 : 1 / FPS);
-      else if ((k === "i" && which === "start") || (k === "o" && which === "end")) setCut(base + video.currentTime);
-      else if (k === "z") { video.currentTime = st[which] - base; }
+      else if (k === "arrowleft") step(ev.shiftKey ? -Math.round(FPS) : -1);
+      else if (k === "arrowright") step(ev.shiftKey ? Math.round(FPS) : 1);
+      else if ((k === "i" && which === "start") || (k === "o" && which === "end")) setCut(frameSec(playheadFrame()));
+      else if (k === "z") seekFrame(cutFrame(st[which]));
       else return false;
       keepInView(); draw();
       return true;
@@ -269,8 +282,9 @@ function side(s, st, which, card) {
 
   const ctl = el("div", { className: "ctl" },
     el("span", { textContent: which === "start" ? "開始" : "終了" }), val,
-    el("button", { textContent: "再生位置を" + (which === "start" ? "開始" : "終了") + "に", onclick: () => setCut(base + video.currentTime) }),
+    el("button", { textContent: "再生位置を" + (which === "start" ? "開始" : "終了") + "に", onclick: () => setCut(frameSec(playheadFrame())) }),
     el("button", { textContent: "▶ 切り位置から", onclick: () => { video.currentTime = Math.max(0, st[which] - base - (which === "end" ? 3 : 0)); video.play(); } }),
+    // 自動値は丸めずにそのまま入れる（丸めると「手で直した位置」と区別できなくなる）
     el("button", { textContent: "自動値に戻す", onclick: () => setCut(s[which]) }),
     pos, note);
   const zoom = el("div", { className: "zoom" },
