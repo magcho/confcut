@@ -49,7 +49,8 @@ def main(p):
     times = run(["ffprobe", "-v", "error", "-select_streams", "v", "-skip_frame", "nokey",
                  "-show_entries", "frame=pts_time", "-of", "csv=p=0", str(p.video)],
                 capture_output=True, text=True).stdout.split()
-    times = [float(t) for t in times if t]
+    # side data の付いたフレーム（x264 の SEI など）は "0.000000," のように区切りが付くので最初の列だけ読む
+    times = [float(t.split(",")[0]) for t in times if t.split(",")[0]]
     print(f"キーフレーム {len(times)} 枚を比較しています…", flush=True)
 
     proc = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-skip_frame", "nokey", "-i", str(p.video),
