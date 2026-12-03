@@ -2,6 +2,21 @@
 name = "confcut"
 version = "0.1.0"
 description = "カンファレンスの長時間録画をセッションごとの動画に切り出す（macOS / Apple Silicon）"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "magcho" }]
+keywords = ["conference", "video", "ffmpeg", "whisper", "ocr", "macos"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: End Users/Desktop",
+  "Natural Language :: Japanese",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Multimedia :: Video :: Conversion",
+]
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "mlx-whisper",
@@ -11,12 +26,32 @@ dependencies = [
   "rangehttpserver",
 ]
 
+[project.urls]
+Homepage = "https://github.com/magcho/confcut"
+Repository = "https://github.com/magcho/confcut"
+Issues = "https://github.com/magcho/confcut/issues"
+
 [project.scripts]
 confcut = "confcut.cli:main"
 
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/confcut"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 130
+target-version = "py312"
+
+[tool.ruff.lint]
+# 見た目のルールは使わず、バグにつながりやすいものだけを見る（整形も強制しない）
+select = ["F", "B"]
+ignore = ["B905"]  # zip() の strict= は付けない（長さが違うときは短い方に合わせる前提の箇所がある）
