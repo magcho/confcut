@@ -1,0 +1,19 @@
+Output "@WORK@/footage/export.mp4"
+Source "@PROMO@/tapes/common.tape"
+Set Framerate 30
+Hide
+Type "env -i HOME=/tmp TERM=xterm-256color LANG=ja_JP.UTF-8 PATH=/usr/bin:/bin bash --noprofile --norc"
+Enter
+Type "PS1='\[\e[1;35m\]democonf\[\e[0m\] $ '; cd @WORK@/myconf; confcut() { @PY@ @PROMO@/capture.py play @WORK@/footage/export_rec.json @REPLAY@; }; clear"
+Enter
+Sleep 500ms
+Show
+Sleep 1s
+Type "confcut export"
+Sleep 500ms
+Enter
+Sleep 21s
+Type "ls out/"
+Sleep 300ms
+Enter
+Sleep 4s

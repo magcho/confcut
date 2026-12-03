@@ -1,0 +1,21 @@
+{
+  "event": "Demo Conf 2026",
+  "blocks": [
+    { "start": "10:00", "end": "10:05", "kind": "opening",
+      "talks": [{ "id": "opening", "title": "オープニング", "speaker": "" }] },
+    { "start": "10:05", "end": "10:21", "talks": [
+      { "id": "s01", "title": "型で設計を語る", "speaker": "山田 太郎" },
+      { "id": "s02", "title": "ビルドを速くする10の方法", "speaker": "鈴木 花子" }
+    ]},
+    { "start": "10:21", "end": "10:37", "talks": [
+      { "id": "s03", "title": "テストが書きたくなるコードの形", "speaker": "佐藤 次郎" },
+      { "id": "s04", "title": "小さく始めるモノレポ運用", "speaker": "田中 美咲" }
+    ]},
+    { "start": "10:37", "end": "10:44", "kind": "lt", "talks": [
+      { "id": "lt01", "title": "エラーメッセージを読む技術", "speaker": "高橋 健" },
+      { "id": "lt02", "title": "毎朝5分のリファクタリング", "speaker": "伊藤 さくら" }
+    ]},
+    { "start": "10:44", "end": "10:48", "kind": "closing",
+      "talks": [{ "id": "closing", "title": "クロージング", "speaker": "" }] }
+  ]
+}
