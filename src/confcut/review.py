@@ -1,8 +1,15 @@
 """各境界の前後をプレビュー用の短い動画にし、タイムラインで切り位置を調整する確認画面 review/index.html を作って配信する。
-画面での調整は自動で segments_final.json に保存される（サーバー経由）。"""
+画面での調整は自動で segments_final.json に保存される（サーバー経由）。
+
+古いタブや手で直したファイルを上書きしないように、保存は版（ファイル内容のハッシュ）を確かめてから行う。
+  GET  /segments  今の segments_final.json と版を返す（ページは開いたときにこれを読む）
+  POST /save      If-Match に読んだときの版を付けて送る。版が違えば 409 で断り、ファイルは変えない
+"""
 import functools
+import hashlib
 import json
 import math
+import sys
 import threading
 import wave
 import webbrowser
@@ -78,8 +85,46 @@ def build(p):
     print("→", (p.review_dir / "index.html").relative_to(p.root))
 
 
+NO_FILE = "none"  # segments_final.json がまだないときの版
+
+
+def read_final(path):
+    """(版, 中身の bytes) を返す。版はファイル内容のハッシュ（更新時刻と違い、すぐ後の書き換えや手での編集も取りこぼさない）"""
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return NO_FILE, None
+    return hashlib.sha256(raw).hexdigest()[:16], raw
+
+
 def make_handler(p):
+    lock = threading.Lock()  # 版の確認から書き込みまでを、同時に来た保存と混ざらないようにする
+
     class Handler(RangeRequestHandler):
+        def send_json(self, status, obj, version=None):
+            body = json.dumps(obj, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            if version is not None:
+                self.send_header("ETag", f'"{version}"')
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path.split("?")[0] != "/segments":
+                return super().do_GET()
+            with lock:
+                version, raw = read_final(p.final_json)
+            try:
+                segments = None if raw is None else json.loads(raw)
+            except ValueError as e:
+                # 手で直して壊れたときなど。ページは保存できない状態で開き、壊れたファイルを上書きしない
+                self.send_json(500, {"error": f"{p.final_json.name} を読めません: {e}"})
+                return
+            self.send_json(200, {"version": version, "segments": segments}, version)
+
         def do_POST(self):
             if self.path != "/save":
                 self.send_error(404)
@@ -90,10 +135,22 @@ def make_handler(p):
             except Exception as e:  # noqa: BLE001
                 self.send_error(400, str(e))
                 return
-            tmp = p.final_json.with_suffix(".part.json")
-            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
-            tmp.replace(p.final_json)
+            expected = (self.headers.get("If-Match") or "").strip().strip('"')
+            if not expected:
+                # 版を知らない保存（この仕組みより前に開いたタブなど）は、何を上書きするか分からないので断る
+                self.send_json(428, {"error": "If-Match がありません。ページを再読み込みしてください"})
+                return
+            with lock:
+                current, _ = read_final(p.final_json)
+                if expected != current:
+                    self.send_json(409, {"error": "segments_final.json が別の場所で更新されています", "version": current}, current)
+                    return
+                tmp = p.final_json.with_suffix(".part.json")
+                tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+                tmp.replace(p.final_json)
+                current, _ = read_final(p.final_json)
             self.send_response(204)
+            self.send_header("ETag", f'"{current}"')
             self.end_headers()
 
         def log_message(self, fmt, *args):
@@ -102,9 +159,19 @@ def make_handler(p):
     return functools.partial(Handler, directory=str(p.review_dir))
 
 
+class ReviewHTTPServer(ThreadingHTTPServer):
+    # ブラウザが動画の読み込みを途中でやめると、書き込み中の接続が切れてトレースバックが大量に出る。害はないので出さない
+    QUIET_ERRORS = (BrokenPipeError, ConnectionResetError)
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], self.QUIET_ERRORS):
+            return
+        super().handle_error(request, client_address)
+
+
 def serve(p, port=None, open_browser=True):
     port = port or p.cfg["review"]["port"]
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(p))
+    httpd = ReviewHTTPServer(("127.0.0.1", port), make_handler(p))
     url = f"http://127.0.0.1:{port}/"
     print(f"確認画面: {url}  （調整は {p.final_json.name} に自動保存。終了は Ctrl+C）")
     if open_browser:
