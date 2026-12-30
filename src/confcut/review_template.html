@@ -167,7 +167,7 @@ function side(s, st, which, card) {
   let view = { from: 0, to: 60 };
   const fitView = () => { const c = st[which] - base; view = { from: Math.max(0, c - 15), to: Math.min(span(), c + 15) }; };
   fitView();
-  video.addEventListener("loadedmetadata", () => { fitView(); render(); });
+  video.addEventListener("loadedmetadata", () => { fitView(); updateNote(); draw(); });
 
   const val = el("input", { title: "HH:MM:SS.ff で直接入力（Enter）" });
   const pos = el("span", { className: "pos" });
@@ -184,11 +184,11 @@ function side(s, st, which, card) {
     persist(); render();
   }
   // 切り位置がプレビューの外にあれば知らせる（開いた時点で、review 起動後に大きく動かした位置を読み込んだときも）
-  function render() {
+  function updateNote() {
     const off = st[which] - base;
     note.textContent = off < 0 || off > span() ? "※プレビュー範囲外（confcut review を開き直すとこの位置を中心に作り直します）" : "";
-    val.value = clock(st[which]); card.update(); draw();
   }
+  function render() { updateNote(); val.value = clock(st[which]); card.update(); draw(); }
 
   const H = { strip: 54, wave: 52, lane: 26 };
   function draw() {

@@ -3,18 +3,23 @@
 
 古いタブや手で直したファイルを上書きしないように、保存は版（ファイル内容のハッシュ）を確かめてから行う。
   GET  /segments  今の segments_final.json と版を返す（ページは開いたときにこれを読む）
-  POST /save      If-Match に読んだときの版を付けて送る。版が違えば 409 で断り、ファイルは変えない
+  POST /save      If-Match に読んだときの版を付けて送る。版が違えば 409、版がなければ 428 で断り、ファイルは変えない。
+                  保存できたら新しい版を ETag で返す（ページは次の保存にそれを使う）
 """
+import errno
 import functools
 import hashlib
 import json
 import math
+import os
+import tempfile
 import sys
 import threading
 import wave
 import webbrowser
 from http.server import ThreadingHTTPServer
 from importlib.resources import files
+from urllib.parse import urlsplit
 
 import numpy as np
 from RangeHTTPServer import RangeRequestHandler
@@ -101,6 +106,31 @@ def version_of(raw):
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
+def check_segments(data):
+    """保存する区間の形を確かめる（assert だと python -O で消えるので、例外で断る）"""
+    if not isinstance(data, list):
+        raise ValueError("区間の配列ではありません")
+    for x in data:
+        if not isinstance(x, dict) or not {"id", "start", "end"} <= set(x):
+            raise ValueError(f"id / start / end のない区間があります: {x!r}")
+        for k in ("start", "end"):
+            if isinstance(x[k], bool) or not isinstance(x[k], (int, float)):
+                raise ValueError(f"{x['id']} の {k} が数ではありません: {x[k]!r}")
+    return data
+
+
+def write_atomic(path, raw):
+    """同じフォルダの一時ファイルに書いてから置きかえる（一時ファイルは毎回別の名前にして、ほかの書き込みとぶつけない）"""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f"{path.stem}.", suffix=".part.json")
+    try:
+        with os.fdopen(fd, "wb") as w:
+            w.write(raw)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
 def make_handler(p):
     lock = threading.Lock()  # 版の確認から書き込みまでを、同時に来た保存と混ざらないようにする
 
@@ -117,12 +147,12 @@ def make_handler(p):
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path.split("?")[0] != "/segments":
+            if urlsplit(self.path).path != "/segments":
                 return super().do_GET()
             with lock:
                 version, raw = read_final(p.final_json)
             try:
-                segments = None if raw is None else json.loads(raw)
+                segments = None if raw is None else check_segments(json.loads(raw))
             except ValueError as e:
                 # 手で直して壊れたときなど。ページは保存できない状態で開き、壊れたファイルを上書きしない
                 self.send_json(500, {"error": f"{p.final_json.name} を読めません: {e}"})
@@ -130,14 +160,13 @@ def make_handler(p):
             self.send_json(200, {"version": version, "segments": segments}, version)
 
         def do_POST(self):
-            if self.path != "/save":
+            if urlsplit(self.path).path != "/save":
                 self.send_error(404)
                 return
             try:
-                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                assert isinstance(data, list) and all({"id", "start", "end"} <= set(x) for x in data)
-            except Exception as e:  # noqa: BLE001
-                self.send_error(400, str(e))
+                data = check_segments(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            except Exception as e:  # noqa: BLE001  壊れた JSON、Content-Length がない、形が違う、など
+                self.send_json(400, {"error": str(e)})
                 return
             expected = (self.headers.get("If-Match") or "").strip().strip('"')
             if not expected:
@@ -150,9 +179,7 @@ def make_handler(p):
                     self.send_json(409, {"error": "segments_final.json が別の場所で更新されています", "version": current}, current)
                     return
                 raw = json.dumps(data, ensure_ascii=False, indent=1).encode()
-                tmp = p.final_json.with_suffix(".part.json")
-                tmp.write_bytes(raw)
-                tmp.replace(p.final_json)
+                write_atomic(p.final_json, raw)
                 # 書いた bytes から版を出す（読み直すと、その間の手での編集を自分の版として返してしまう）
                 current = version_of(raw)
             self.send_response(204)
@@ -169,8 +196,13 @@ class ReviewHTTPServer(ThreadingHTTPServer):
     # ブラウザが動画の読み込みを途中でやめると、書き込み中の接続が切れてトレースバックが大量に出る。害はないので出さない
     QUIET_ERRORS = (BrokenPipeError, ConnectionResetError)
 
+    @classmethod
+    def is_dropped_connection(cls, e):
+        # macOS では、切れかけの接続に書くと EPIPE ではなく EPROTOTYPE になることがある（同じ「相手が切った」）
+        return isinstance(e, cls.QUIET_ERRORS) or (isinstance(e, OSError) and e.errno == errno.EPROTOTYPE)
+
     def handle_error(self, request, client_address):
-        if isinstance(sys.exc_info()[1], self.QUIET_ERRORS):
+        if self.is_dropped_connection(sys.exc_info()[1]):
             return
         super().handle_error(request, client_address)
 

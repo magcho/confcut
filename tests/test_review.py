@@ -1,3 +1,4 @@
+import errno
 import http.client
 import io
 import json
@@ -103,6 +104,9 @@ def test_broken_json_is_rejected_and_keeps_previous_save(review_server):
     [{"id": "s01", "start": 1}],  # end がない
     [{"start": 1, "end": 2}],  # id がない
     [{"id": "s01", "start": 1, "end": 2}, "x"],  # 一部だけおかしい
+    [{"id": "s01", "start": "1", "end": 2}],  # start が数でない
+    [{"id": "s01", "start": 1, "end": None}],  # end が数でない
+    [{"id": "s01", "start": True, "end": 2}],  # 真偽値は数として扱わない
 ])
 def test_unexpected_shape_is_rejected(review_server, body):
     status, _ = review_server.save(body)
@@ -223,27 +227,29 @@ def test_dropped_video_request_is_not_logged(review_server, capsys, monkeypatch)
     original = review.ReviewHTTPServer.handle_error
 
     def record(self, request, client_address):
-        seen.append(sys.exc_info()[0])
+        seen.append(sys.exc_info()[1])
         original(self, request, client_address)
 
     monkeypatch.setattr(review.ReviewHTTPServer, "handle_error", record)
-    s = socket.create_connection((review_server.host, review_server.port))
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close() で RST を送る
-    s.sendall(b"GET /big.mp4 HTTP/1.1\r\nHost: x\r\nRange: bytes=0-\r\n\r\n")
-    s.recv(1000)
-    s.close()
+    s = socket.create_connection((review_server.host, review_server.port), timeout=5)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close() で RST を送る
+        s.sendall(b"GET /big.mp4 HTTP/1.1\r\nHost: x\r\nRange: bytes=0-\r\n\r\n")
+        s.recv(1000)
+    finally:
+        s.close()
     deadline = time.monotonic() + 5
     while not seen and time.monotonic() < deadline:
         time.sleep(0.02)
-    assert seen and issubclass(seen[0], review.ReviewHTTPServer.QUIET_ERRORS)  # 接続切れが本当に起きた
+    assert seen and review.ReviewHTTPServer.is_dropped_connection(seen[0])  # 接続切れが本当に起きた
     assert capsys.readouterr().err == ""
 
 
-@pytest.mark.parametrize("exc", [BrokenPipeError, ConnectionResetError])
+@pytest.mark.parametrize("exc", [BrokenPipeError(), ConnectionResetError(), OSError(errno.EPROTOTYPE, "Protocol wrong type for socket")])
 def test_connection_drop_is_not_logged(review_server, capsys, exc):
     try:
-        raise exc()
-    except exc:
+        raise exc
+    except OSError:
         review_server.httpd.handle_error(None, ("127.0.0.1", 0))
     assert capsys.readouterr().err == ""
 
@@ -256,3 +262,27 @@ def test_other_errors_are_still_logged(review_server, monkeypatch):
     except ValueError:
         review_server.httpd.handle_error(None, ("127.0.0.1", 0))
     assert "ValueError: boom" in err.getvalue()
+
+
+def test_hand_edit_with_wrong_shape_is_reported(review_server):
+    review_server.project.final_json.write_text("{}")
+    status, body = review_server.request("GET", "/segments")
+    assert status == 500
+    assert "配列ではありません" in json.loads(body)["error"]
+
+
+def test_shape_check_does_not_rely_on_assert():
+    """python -O でも形のチェックが効く（assert に頼らない）"""
+    with pytest.raises(ValueError):
+        review.check_segments([{"id": "s01", "start": 1}])
+
+
+def test_concurrent_saves_leave_no_temp_files(review_server):
+    review_server.save(SEGS)
+    threads = [threading.Thread(target=review_server.save, args=([{**SEGS[0], "start": 100.0 + k}],)) for k in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(x.name for x in review_server.project.root.iterdir() if "part" in x.name) == []
+    assert review_server.saved()[0]["id"] == "s01"
