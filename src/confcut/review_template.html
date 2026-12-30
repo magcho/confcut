@@ -23,7 +23,7 @@
   .id { font-family:ui-monospace, monospace; color:var(--muted); }
   .title { font-weight:600; font-size:15px; }
   .meta { color:var(--muted); }
-  .dur.warn { color:var(--warn); font-weight:600; }
+  .dur.warn, #status.warn { color:var(--warn); font-weight:600; }
   .pair { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:10px; }
   @media (max-width: 1000px) { .pair { grid-template-columns:1fr; } }
   .side { outline:none; border:2px solid transparent; border-radius:8px; padding:4px; }
@@ -55,8 +55,23 @@ const FPS = __FPS_NUM__ / __FPS_DEN__;
 const PEAK_HZ = 100;
 document.title = `${TITLE} 切り出し確認`;
 document.getElementById("title").textContent = document.title;
+let version = null;  // 読み込んだ segments_final.json の版。保存のときに If-Match で送り、食い違えばサーバーが断る
+// 開いたときにサーバーから今の segments_final.json を読み、埋め込みの値（review 起動時点のもの）と置きかえる。
+// こうしないと、再読み込みや古いタブで起動時点の値に戻り、次の保存でそれ以降の調整を上書きしてしまう
+const loadLatest = async () => {
+  const r = await fetch("segments", { cache: "no-store" });
+  const latest = await r.json().catch(() => ({}));
+  if (!r.ok || !latest.version) throw new Error(latest.error || r.status);
+  const byId = new Map((latest.segments || []).map(x => [x.id, x]));
+  DATA.forEach(s => {
+    const sv = byId.get(s.id);
+    s.saved = sv ? { start: sv.start, end: sv.end, autoStart: sv.autoStart, autoEnd: sv.autoEnd } : null;
+    s.skipped = latest.segments != null && !sv;
+  });
+  version = latest.version;
+};
 // segments_final.json の内容を id ごとに引き継ぐ。自動値が変わった項目は、手で直していなければ新しい自動値を使う
-let state = DATA.map(s => {
+const initState = () => DATA.map(s => {
   const st = { id: s.id, start: s.start, end: s.end, enabled: !s.skipped, autoStart: s.start, autoEnd: s.end };
   const sv = s.saved;
   if (!sv) return st;
@@ -65,23 +80,49 @@ let state = DATA.map(s => {
   const pick = (k, auto) => (sv[auto] != null && !same(sv[auto], st[auto]) && same(sv[k], sv[auto])) ? st[k] : sv[k];
   return { ...st, start: pick("start", "autoStart"), end: pick("end", "autoEnd") };
 });
+let state = [];
 const payload = () => DATA.map((s, i) => ({ id: s.id, title: s.title, speaker: s.speaker, start: state[i].start, end: state[i].end,
   start_clock: clock(state[i].start), end_clock: clock(state[i].end), autoStart: s.start, autoEnd: s.end })).filter((_, i) => state[i].enabled);
 const status = document.getElementById("status");
+const CANT_SAVE = "保存できませんでした（confcut review で開いていますか？）右のボタンで JSON をダウンロードできます";
 let saveTimer = null;
+let saving = Promise.resolve();  // 保存は 1 つずつ送る（前の保存で版が変わってから次を送らないと、自分の保存と競合する）
+let stopped = false;  // 別の場所で更新されていたら、以後は保存しない（上書きしないため）
+const UNSAVED = "（この画面での変更は保存されていません。必要なら右のボタンで JSON をダウンロードできます）";
+const stop = msg => { stopped = true; clearTimeout(saveTimer); status.textContent = msg; status.classList.add("warn"); };
+let edits = 0;  // 変更の通し番号。保存し終えたときに、それより新しい変更が待っていれば「保存しました」とは出さない
+const save = async () => {
+  if (stopped) return;
+  const sent = edits;
+  try {
+    const r = await fetch("save", { method: "POST", headers: { "Content-Type": "application/json", "If-Match": `"${version}"` },
+      body: JSON.stringify(payload()) });
+    if (r.status === 409) {
+      stop("segments_final.json が別のタブか手作業で更新されているため、保存を止めました。ページを再読み込みすると最新の内容から続けられます" + UNSAVED);
+      return;
+    }
+    if (r.status === 428) { stop("保存の版が分からないため、保存を止めました。ページを再読み込みしてください" + UNSAVED); return; }
+    if (!r.ok) {
+      const why = (await r.json().catch(() => ({}))).error || r.status;
+      status.textContent = `保存できませんでした（${why}）右のボタンで JSON をダウンロードできます`;
+      return;
+    }
+    const etag = r.headers.get("ETag");
+    // 版が分からないまま次を送ると、何を上書きするか分からないので、以後は保存しない
+    if (!etag) { stop("保存はしましたが、新しい版が分からないため、以後の保存を止めました。ページを再読み込みしてください"); return; }
+    version = etag.replace(/"/g, "");
+    if (sent === edits) status.textContent = "segments_final.json に保存しました " + new Date().toLocaleTimeString();
+  } catch (e) {
+    status.textContent = CANT_SAVE;
+  }
+};
 // 変更のたびに少し待ってからサーバー経由で segments_final.json に書く
 const persist = () => {
+  if (stopped) return;
+  edits++;
   clearTimeout(saveTimer);
   status.textContent = "保存待ち…";
-  saveTimer = setTimeout(async () => {
-    try {
-      const r = await fetch("save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload()) });
-      if (!r.ok) throw new Error(r.status);
-      status.textContent = "segments_final.json に保存しました " + new Date().toLocaleTimeString();
-    } catch (e) {
-      status.textContent = "保存できませんでした（confcut review で開いていますか？）右のボタンで JSON をダウンロードできます";
-    }
-  }, 400);
+  saveTimer = setTimeout(() => { saving = saving.then(save); }, 400);
 };
 
 const pad = n => String(n).padStart(2, "0");
@@ -130,7 +171,7 @@ function side(s, st, which, card) {
   let view = { from: 0, to: 60 };
   const fitView = () => { const c = st[which] - base; view = { from: Math.max(0, c - 15), to: Math.min(span(), c + 15) }; };
   fitView();
-  video.addEventListener("loadedmetadata", () => { fitView(); draw(); });
+  video.addEventListener("loadedmetadata", () => { fitView(); updateNote(); draw(); });
 
   const val = el("input", { title: "HH:MM:SS.ff で直接入力（Enter）" });
   const pos = el("span", { className: "pos" });
@@ -144,11 +185,14 @@ function side(s, st, which, card) {
   // absSec はフレーム時刻（frameSec）か自動値。ここでは丸めない
   function setCut(absSec) {
     st[which] = absSec;
-    const off = st[which] - base;
-    note.textContent = off < 0 || off > span() ? "※プレビュー範囲外（confcut review を開き直すとこの位置を中心に作り直します）" : "";
     persist(); render();
   }
-  function render() { val.value = clock(st[which]); card.update(); draw(); }
+  // 切り位置がプレビューの外にあれば知らせる（開いた時点で、review 起動後に大きく動かした位置を読み込んだときも）
+  function updateNote() {
+    const off = st[which] - base;
+    note.textContent = off < 0 || off > span() ? "※プレビュー範囲外（confcut review を開き直すとこの位置を中心に作り直します）" : "";
+  }
+  function render() { updateNote(); val.value = clock(st[which]); card.update(); draw(); }
 
   const H = { strip: 54, wave: 52, lane: 26 };
   function draw() {
@@ -304,7 +348,7 @@ document.addEventListener("keydown", ev => {
 });
 
 const list = document.getElementById("list");
-DATA.forEach((s, i) => {
+const renderList = () => DATA.forEach((s, i) => {
   const st = state[i];
   const card = el("section", { className: "card" });
   const dur = el("span", { className: "dur" });
@@ -328,7 +372,13 @@ DATA.forEach((s, i) => {
   list.append(card);
 });
 
+loadLatest().catch(e => {
+  // サーバーなしで開いたときや、segments_final.json が壊れているときなど。埋め込みの値で表示だけはして、保存はしない
+  stop(`保存されている内容を読めませんでした（${e.message}）。表示は confcut review を起動した時点の内容で、この画面からは保存しません`);
+}).finally(() => { state = initState(); renderList(); });
+
 document.getElementById("save").onclick = () => {
+  if (state.length !== DATA.length) return;  // まだ読み込み中
   const a = el("a", { href: URL.createObjectURL(new Blob([JSON.stringify(payload(), null, 1)], { type: "application/json" })), download: "segments_final.json" });
   a.click();
 };
