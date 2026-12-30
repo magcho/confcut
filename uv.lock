@@ -73,11 +73,11 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "mlx-whisper", marker = "sys_platform == 'darwin'" },
-    { name = "numpy" },
-    { name = "ocrmac", marker = "sys_platform == 'darwin'" },
-    { name = "pillow" },
-    { name = "rangehttpserver" },
+    { name = "mlx-whisper", marker = "sys_platform == 'darwin'", specifier = ">=0.4.3" },
+    { name = "numpy", specifier = ">=2.5.5" },
+    { name = "ocrmac", marker = "sys_platform == 'darwin'", specifier = ">=1.0.1" },
+    { name = "pillow", specifier = ">=13.0.0" },
+    { name = "rangehttpserver", specifier = ">=1.4.0" },
 ]
 
 [package.metadata.requires-dev]
