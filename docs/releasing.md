@@ -15,7 +15,7 @@ confcut は、タグ（`vX.Y.Z`）と GitHub リリースで版を区切って�
 
 1. 版を上げる PR を作る
    - `pyproject.toml` の `version` を上げ、`uv lock` で `uv.lock` も合わせる（CI は `uv sync --locked` なので、合わせないと落ちます）
-   - `CHANGELOG.md` に `## [X.Y.Z]` の節を足し、前の版からの変更を書く。動きが変わる点は、元に戻すやり方と一緒に「動きが変わる点」に書く
+   - `CHANGELOG.md` に `## [X.Y.Z]` の節を足し、前の版からの変更を書く。動きが変わる点は、元に戻すやり方と一緒に「動きが変わる点」に書く。この節はそのままリリースのノートになるので、リンクは相対パスではなく `https://github.com/magcho/confcut/blob/vX.Y.Z/...` の形で書く
    - README のインストール手順のタグ（`@vX.Y.Z`）を新しい版に書きかえる（テストで `pyproject.toml` の版と合っているか確かめています）
 2. PR をマージする
 3. マージしたコミットにタグを付けて push する
