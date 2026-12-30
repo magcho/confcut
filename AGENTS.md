@@ -1,6 +1,6 @@
 # AGENTS.md（開発メモ）
 
-AI エージェントや、新しく開発に加わる人向けのメモです。使い方は [README.md](README.md)、設定は [docs/configuration.md](docs/configuration.md)、検出や書き出しの仕組みは [docs/how-it-works.md](docs/how-it-works.md) にあります。ここには、作業の前に知っておくと調べ直さずに済むことだけを書きます。
+AI エージェントや、新しく開発に加わる人向けのメモです。使い方は [README.md](README.md)、設定は [docs/configuration.md](docs/configuration.md)、検出や書き出しの仕組みは [docs/how-it-works.md](docs/how-it-works.md)、リリースの手順と版の上げ方は [docs/releasing.md](docs/releasing.md) にあります。ここには、作業の前に知っておくと調べ直さずに済むことだけを書きます。
 
 ## 前提
 
@@ -17,7 +17,9 @@ uv run pytest -q       # テスト
 uv run ruff check .    # lint
 ```
 
-- CI はワークフローが 2 つあります。`.github/workflows/ci.yml` は PR と main への push のたびに `ubuntu-latest` で動き、`lint` ジョブ（開発用の依存だけを入れて `ruff check .`）と `test` ジョブ（`uv sync --locked` → `pytest -q`）を並べて回します。`.github/workflows/ci-macos.yml` の `test-macos` ジョブは、macOS で `uv sync --locked` のあと `mlx_whisper` と `ocrmac` が読み込めることを確かめてから `pytest -q` を動かします。こちらが動くのは、`pyproject.toml`・`uv.lock`・このワークフローを変える PR と、main への push、手での実行のときだけです。
+- CI はワークフローが 2 つあります（ほかにリリース用が 1 つ）。`.github/workflows/ci.yml` は PR と main への push のたびに `ubuntu-latest` で動き、`lint` ジョブ（開発用の依存だけを入れて `ruff check .`）と `test` ジョブ（`uv sync --locked` → `pytest -q`）を並べて回します。`.github/workflows/ci-macos.yml` の `test-macos` ジョブは、macOS で `uv sync --locked` のあと `mlx_whisper` と `ocrmac` が読み込めることを確かめてから `pytest -q` を動かします。こちらが動くのは、`pyproject.toml`・`uv.lock`・このワークフローを変える PR と、main への push、手での実行のときだけです。
+- `.github/workflows/release.yml` は `v*` のタグの push で動き（`vX.Y.Z` の形でなければ失敗します）、タグと `pyproject.toml` の `version` を確かめてから、`CHANGELOG.md` のその版の節（`.github/scripts/release_notes.py` が取り出す）をノートにして GitHub リリースを作ります。
+- 版は `pyproject.toml` の `version` だけに書きます。`confcut.__version__` は `importlib.metadata` で読みます。
 - `--locked` なので、`pyproject.toml` の依存を変えたら `uv lock` で `uv.lock` も更新してください。
 - ruff はバグにつながりやすいルール（`F`, `B`）だけを見ます。整形（formatter）は強制していないので、関係ない行の整形し直しはしないでください。`B905`（`zip()` の `strict=`）は、長さが違うときに短い方に合わせる前提の箇所があるので外しています。
 - 1 行は 130 文字まで（`line-length = 130`）。
