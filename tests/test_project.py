@@ -30,6 +30,11 @@ def test_deep_merge_keeps_nested_defaults_and_does_not_mutate():
     assert DEFAULTS["export"]["lufs"] == -16.0
 
 
+def test_export_pad_defaults_to_zero():
+    # 確認画面で決めた切り位置どおりに書き出すため、既定では余白を足さない
+    assert DEFAULTS["export"]["pad"] == 0
+
+
 def test_sample_project_loads(sample_dir):
     p = Project(sample_dir)
     assert [t["id"] for t in p.talks] == ["opening", "s01", "s02", "sp01", "lt01", "lt02", "lt03", "closing"]
@@ -81,11 +86,16 @@ def test_out_name_sanitizes_and_fills_missing_fields(tmp_path):
     assert len(p.out_name({"id": "x1", "title": "あ" * 200})) == 80
 
 
+def test_default_test_project_has_no_external_audio(project):
+    assert project.audio_files == []
+
+
 class TestExternalInput:
     @pytest.fixture
-    def p(self, project):
+    def p(self, tmp_path):
+        project = make_project(tmp_path / "proj", audio_files=["../raw/a.wav", "../raw/b.wav", "../raw/c.wav"])
         project.cfg["audio"]["offset"] = 1.5
-        project.__dict__["audio_lengths"] = [100.0, 100.0]
+        project.__dict__["audio_lengths"] = [100.0, 100.0, 100.0]
         return project
 
     def test_within_first_file_seeks_directly(self, p):
