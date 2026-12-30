@@ -4,7 +4,7 @@ AI エージェントや、新しく開発に加わる人向けのメモです�
 
 ## 前提
 
-- macOS（Apple Silicon）専用です。依存の `mlx-whisper`（文字起こし）と `ocrmac`（テロップの OCR）が macOS 専用のため、Linux では `uv sync` が通りません。
+- macOS（Apple Silicon）専用です。`ocrmac`（テロップの OCR、pyobjc に依存）は macOS 専用、`mlx-whisper`（文字起こし）は Apple Silicon の GPU（Metal）向けです。そのため CI も macOS で動かしています（`uv.lock` でも `pyobjc-core` と `mlx-metal` には macOS 用の wheel しかありません）。
 - Python は 3.12（`requires-python = ">=3.12,<3.13"`）。依存は uv で管理し、`uv.lock` をコミットしています。
 - 実行時に `ffmpeg` / `ffprobe` を呼びます（Python の依存ではなく、別に入れる前提）。
 
@@ -44,14 +44,14 @@ uv run ruff check .    # lint
 ## 実装の決まりごと
 
 - 外部コマンドは `project.run()`（`subprocess.run(..., check=True)` の薄い包み）か `subprocess.run` で呼びます。
-- 結果のファイルは一時ファイル（`.part.*`）に書いてから置きかえます（`prepare.py`, `export.py`, `review.py` の保存）。途中で止めても壊れたファイルが残らないようにするためです。
-- 各段階は作成済みの出力を飛ばします（`prepare` の WAV、`transcribe` のチャンク、`segment` の OCR キャッシュ、`export` の書き出し済み動画）。作り直すときは該当ファイルを消すか、`--force` を使います。
+- 時間のかかる出力と確認画面の保存は、一時ファイル（`.part.*`）に書いてから置きかえます（`prepare` の 16kHz WAV、`export` の動画、`review` の `/save`）。途中で止めても壊れたファイルが残らないようにするためです。小さな JSON（`rms_1s.json`, `layout.json`, `segments.json` など）は直接書いています。
+- 再実行したときの動きは段階ごとに違います。`prepare`（WAV・音量・ズレ）、`transcribe`（チャンク）、`export`（書き出し済み動画）は作成済みを飛ばし、`segment` は OCR キャッシュ（`ocr_cache.json`）を使い回します。`layout.json` と `segments.json` は毎回作り直します。`--force` があるのは `init` / `prepare` / `export` だけです（`segment` や `transcribe` に付けると引数のエラーになります）。
 - `mlx_whisper`（`transcribe.py`）と `ocrmac`（`segment.ocr()`）は、モジュールの先頭ではなく関数の中で読み込んでいます。
 - 利用者向けのメッセージ、コメント、ドキュメントは日本語です。コミットメッセージは英語で書いています。
 
 ## テスト
 
-- テストは ffmpeg や OCR を実際には動かしません。`subprocess.run` を差しかえて、組み立てたコマンドを確かめます（例: `tests/test_export.py` の `ffmpeg_calls`）。
+- テストは ffmpeg や OCR を実際には動かしません。`subprocess.run` を差しかえて、組み立てたコマンドを確かめます（例: `tests/test_export.py` の `ffmpeg_calls` は `monkeypatch.setattr(export.subprocess, "run", ...)`）。`project.run()` も呼ぶたびに `subprocess.run` を引くので、同じ差しかえが効きます。
 - 区間検出は、OCR を通さずに `segment.match()` / `segment.norm()` / `segment.otsu()` を直接呼ぶか、合成した `layout.json` で `segment.talk_runs()` を確かめます（`tests/test_segment.py`）。
 - `Project` の `cached_property`（`video_info`, `audio_lengths`, `audio_offset` など）は、`project.__dict__["video_info"] = {...}` のように値を入れて ffprobe を避けます。
 - `tests/conftest.py` の `make_project()` と `project` fixture は、`examples/sample` の `event.json` / `timetable.json` を使ってプロジェクトを作ります。このサンプルには外部音声（`audio.files`）が 3 つ書かれているので、テストのプロジェクトも外部音声ありになります。録画の音声を使う経路を試すなら `project.audio_files = []` で空にしてください（`tests/test_export.py` の例）。逆に `tests/test_project.py` の `TestExternalInput` はこの 3 ファイルがある前提です。
@@ -61,13 +61,13 @@ uv run ruff check .    # lint
 
 - **書き出しの標準にノイズ除去は入れない。** ffmpeg の `anlmdn` を標準で入れる案は、聞き比べて採用しませんでした。ノイズが気になるセッションだけ `export.audio_filters` で個別に指定します（既定は `{}`）。
 - **音量そろえに `loudnorm` は使わない。** 内部で 192kHz 処理になって遅く、ダイナミックモードでは音量が揺れるためです。区間全体のラウドネスを `ebur128` で測って一律にゲインをかけ、リミッターを通します（`export.py`）。`audio_filters` は音量を測る前にかかります。
-- **映像は x264 と VideoToolbox のワーカーで分担する。** VideoToolbox はエンコーダが 1 基なので、`vt` を 2 つ並べても速くなりません。
+- **映像は x264 と VideoToolbox のワーカーで分担する**（既定は `["x264", "vt"]`）。VideoToolbox はエンコーダが 1 基なので、`vt` を 2 つ並べても速くなりません。
 - **文字起こしは区間の検出に使わない。** 境界の確認画面と、概要欄づくりの素材のためです。
 - **同じセッションが何度も見つかったら（リハーサルなど）、予定時刻に最も近いものを採る**（`segment.py`）。
-- **確認画面のクリップは元動画のフレーム境界から切る。** 整数秒から切ると、29.97fps などでクリップのフレームが元動画とフレーム未満ずれるためです（`review.make_clip`）。
+- **確認画面のクリップは元動画のフレーム境界から切る。** 整数秒から切ると、29.97fps などでクリップのフレームが元動画とフレーム未満ずれるためです（`review.build()` の中の `make_clip`）。
 - **キーフレーム時刻は ffprobe の出力の最初の列だけ読む。** side data の付いたフレームは `0.000000,` のように区切りが付くためです（`layout.py`）。
 - **サンプル・テスト・宣伝動画には架空のイベントだけを使う。** 公開リポジトリなので、実在のイベント名・人物・団体、実際の録画の情報は入れません（`examples/sample`、`docs/promo` も架空のデータです）。
 
 ## 知られている課題
 
-- `review` の `/save` は、送られてきた全セッション分で `segments_final.json` を上書きします。古いタブから保存すると、ほかのタブで直した調整が消えます（#8）。
+- `review` の `/save` は、送られてきた全セッション分で `segments_final.json` を上書きします。古いタブや再読み込みしたタブから保存すると、ほかで直した調整（`review` を動かしたまま手で編集した内容も）が消えます（#8）。
