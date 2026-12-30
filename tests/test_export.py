@@ -12,7 +12,6 @@ DENOISE = "anlmdn=s=0.0002"
 @pytest.fixture
 def ffmpeg_calls(project, monkeypatch):
     """ffmpeg を実行せずにコマンドを記録する。音量は -20 LUFS と測れたことにする"""
-    project.audio_files = []  # サンプルの外部音声は使わず、録画の音声を使う
     project.segments_json.write_text(json.dumps([
         {"id": "s01", "title": "a", "start": 100, "end": 200},
         {"id": "s02", "title": "b", "start": 300, "end": 400},
