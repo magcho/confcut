@@ -9,7 +9,7 @@ confcut は、タグ（`vX.Y.Z`）と GitHub リリースで版を区切って�
 - **マイナー版（0.2.0 → 0.3.0）**: 動きが変わる変更を含むとき。たとえば設定の既定値の変更、設定項目の名前や意味の変更、出力ファイルの名前や形の変更、サブコマンドやオプションの削除など、使う人が設定を書き足さないと前と同じ結果にならないもの
 - **パッチ版（0.2.0 → 0.2.1）**: それ以外の直しや、前と同じ結果のまま使える追加だけのとき
 
-版は `pyproject.toml` の `version` だけに書きます。`confcut.__version__` と `confcut --version` は、そこからインストール時に読みます。
+版は `pyproject.toml` の `version` だけに書きます。`confcut.__version__` と `confcut --version` は、インストールしたときの `pyproject.toml` の版を、パッケージの情報から読みます。
 
 ## 手順
 
@@ -28,6 +28,6 @@ confcut は、タグ（`vX.Y.Z`）と GitHub リリースで版を区切って�
 
 4. タグの push で `.github/workflows/release.yml` が動き、`CHANGELOG.md` のその版の節をノートにした GitHub リリースができる
    - マージしてからタグを push するまでのあいだは、README に書いたタグがまだありません。間を空けずに push してください
-   - タグと `pyproject.toml` の `version` が合わないとき、`CHANGELOG.md` にその版の節がないか中身が空のときは、リリースを作らずに失敗します。直したら、タグを消して（`git push origin :refs/tags/vX.Y.Z` と `git tag -d vX.Y.Z`）付け直してください
+   - タグと `pyproject.toml` の `version` が合わないとき、`CHANGELOG.md` にその版の節がないか中身が空のときは、リリースを作らずに失敗します。版や CHANGELOG を直す PR をマージしてから、タグを消して（`git push origin :refs/tags/vX.Y.Z` と `git tag -d vX.Y.Z`）新しい `origin/main` に付け直してください
 
 ノートを手元で確かめるには、`python3 .github/scripts/release_notes.py vX.Y.Z` を動かします。

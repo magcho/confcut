@@ -82,7 +82,7 @@ def test_tag_must_match_pyproject(tmp_path):
             release_notes.release_notes(bad, pyproject, changelog)
 
 
-def test_main_exit_codes(tmp_path, capsys, monkeypatch):
+def test_main_exit_codes(capsys, monkeypatch):
     monkeypatch.chdir(ROOT)
     assert release_notes.main([f"v{pyproject_version()}"]) == 0
     assert capsys.readouterr().out.strip()
