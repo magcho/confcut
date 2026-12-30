@@ -287,5 +287,5 @@ def main(p, yes=False, include_out=False):
     print("もう一度使うとき:")
     if p.final_json.exists():
         where = "区間は segments_final.json" + ("、外部音声のズレは event.json" if p.audio_files else "")
-        print(f"  書き出す:       confcut export（{where}から読みます）")
+        print(f"  書き出す:       confcut export（{where} から読みます）")
     print("  確認画面で直す: confcut analyze（または prepare → layout → segment）のあと confcut review")
