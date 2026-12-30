@@ -28,7 +28,7 @@ confcut は、タグ（`vX.Y.Z`）と GitHub リリースで版を区切って�
 
 4. タグの push で `.github/workflows/release.yml` が動き、`CHANGELOG.md` のその版の節をノートにした GitHub リリースができる
    - マージしてからタグを push するまでのあいだは、README に書いたタグがまだありません。間を空けずに push してください
-   - タグと `pyproject.toml` の `version` が合わないとき、`CHANGELOG.md` にその版の節がないか中身が空のときは、リリースを作らずに失敗します。版や CHANGELOG を直す PR をマージしてから、タグを消して（`git push origin :refs/tags/vX.Y.Z` と `git tag -d vX.Y.Z`）`git fetch origin` してから手順 3 をやり直してください
+   - タグと `pyproject.toml` の `version` が合わないとき、`CHANGELOG.md` にその版の節がないか中身が空のときは、リリースを作らずに失敗します。版や CHANGELOG を直す PR をマージし、タグを消して（`git push origin :refs/tags/vX.Y.Z` と `git tag -d vX.Y.Z`）から、手順 3 をやり直してください
 
 タグを指定して入れても、依存は `uv.lock` ではなく入れた時点の新しい版になります（`uv.lock` の版は CI で確かめています）。
 
