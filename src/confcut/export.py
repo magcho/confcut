@@ -7,10 +7,52 @@
   VideoToolbox はエンコーダが1基なので vt を2つ並べても速くならない。
 音声: 外部音声（なければ録画の音声）を 80Hz ハイパス → 区間全体のラウドネスを測って一律ゲイン → リミッター。
   loudnorm は内部で 192kHz 処理になり遅く、ダイナミックモードでは音量が揺れるので使わない。
+  export.denoise に書いたセッションだけ、切り出した音声に DeepFilterNet3（外部コマンド deep-filter）をかけてから
+  上の処理に回す。ゲインの前の元の音にかけるほうが自然に聞こえるため。標準ではかけない。
 """
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
+from pathlib import Path
+
+DENOISE_KEYS = {"atten_lim_db"}
+DEEP_FILTER_HELP = """DeepFilterNet のコマンド deep-filter が見つかりません（export.deep_filter: {cmd!r}）。
+  https://github.com/Rikorose/DeepFilterNet/releases から Mac 用のバイナリ
+  （例: deep-filter-0.5.6-aarch64-apple-darwin）を落として実行できるようにし、
+  PATH の通った場所に deep-filter という名前で置くか、event.json の export.deep_filter にそのパスを書いてください。
+  詳しくは docs/configuration.md の「denoise」を見てください。"""
+
+
+def denoise_settings(c):
+    """export.denoise を {id: {"atten_lim_db": ...}} に直す。true は既定のまま"""
+    out = {}
+    for sid, v in c["denoise"].items():
+        if v is False or v is None:
+            continue
+        if v is True:
+            v = {}
+        if not isinstance(v, dict):
+            raise SystemExit(f"export.denoise の {sid!r} は true か {{\"atten_lim_db\": 数値}} で書いてください: {v!r}")
+        bad = set(v) - DENOISE_KEYS
+        if bad:
+            raise SystemExit(f"export.denoise の {sid!r} に知らない項目があります: {sorted(bad)}（使えるのは {sorted(DENOISE_KEYS)}）")
+        lim = v.get("atten_lim_db", c["denoise_atten_lim_db"])
+        if isinstance(lim, bool) or not isinstance(lim, (int, float)) or lim < 0:
+            raise SystemExit(f"export.denoise の {sid!r} の atten_lim_db は 0 以上の数値で書いてください: {lim!r}")
+        out[sid] = {"atten_lim_db": lim}
+    return out
+
+
+def find_deep_filter(p, cmd):
+    """deep-filter の実行ファイルの場所。/ を含むならプロジェクトフォルダからの相対パスとしても探す"""
+    exe = shutil.which(cmd)
+    if not exe and ("/" in cmd or cmd.startswith("~")):
+        exe = shutil.which(str(p.path(cmd)))
+    if not exe:
+        raise SystemExit(DEEP_FILTER_HELP.format(cmd=cmd))
+    return exe
 
 
 def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=None):
@@ -30,20 +72,41 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
     unknown = set(only) - {s["id"] for s in segs}
     if unknown:
         raise SystemExit(f"{src.name} にない id です: {sorted(unknown)}")
+    denoise = denoise_settings(c)
+    # ノイズ除去するセッションがあるなら、書き出しを始める前に deep-filter があるか確かめる
+    deep_filter = None
+    if any(s["id"] in denoise for s in segs if not only or s["id"] in only):
+        deep_filter = find_deep_filter(p, c["deep_filter"])
 
     def audio_input(start, dur):
         if source == "external":
             return p.external_input(start, dur)
         return ["-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(p.video)]
 
-    def audio_filter(start, dur, sid):
+    def denoised_input(start, dur, sid, tmpdir):
+        """区間の音声を切り出して DeepFilterNet3 をかけ、その WAV を読む ffmpeg 入力引数を返す。
+        ゲインやハイパスより前の、元の音にかける。DeepFilterNet3 は 48kHz で処理するので 48kHz で切り出す。"""
+        raw = Path(tmpdir) / f"{sid}.wav"
+        out_dir = Path(tmpdir) / "denoised"
+        print(f'.. {sid} ノイズ除去（DeepFilterNet3, atten_lim_db={denoise[sid]["atten_lim_db"]}）', flush=True)
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *audio_input(start, dur), "-vn",
+                        "-ar", "48000", "-c:a", "pcm_f32le", str(raw)], check=True, cwd=p.root)
+        # -D: 処理の遅れ（数十ミリ秒）を詰めて映像と合わせる。-a: 減衰の上限（dB）。100 は上限なし
+        subprocess.run([deep_filter, "-D", "-a", str(denoise[sid]["atten_lim_db"]), "-o", str(out_dir), str(raw)],
+                       check=True, cwd=p.root)
+        return ["-i", str(out_dir / raw.name)]
+
+    def audio_filter(ain, dur, sid):
         pre = f'highpass=f={c["highpass"]}' if c["highpass"] else "anull"
-        # セッションごとの追加フィルタ（ノイズ除去など）は音量を測る前に入れる
+        if sid in denoise:
+            # deep-filter の出力は末尾が少し短くなるので、無音を足して区間の長さにそろえる
+            pre = f"apad=whole_dur={dur:.3f},{pre}"
+        # セッションごとの追加フィルタは音量を測る前に入れる
         if sid in c["audio_filters"]:
             pre += "," + c["audio_filters"][sid]
         if not c["normalize"]:
             return pre, None
-        r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", *audio_input(start, dur), "-vn",
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", *ain, "-vn",
                             "-af", f"{pre},ebur128", "-f", "null", "-"],
                            capture_output=True, text=True, check=True, cwd=p.root).stderr
         measured = float(re.findall(r"I:\s+(-?[\d.]+) LUFS", r)[-1])
@@ -61,21 +124,29 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
         if not fix_audio and out.exists() and not force:
             print(f'-- {s["id"]} 書き出し済みなので省略（作り直すなら --force）', flush=True)
             return
+        if s["id"] in denoise:
+            # 中間の WAV は一時フォルダに置き、書き出しが終われば（失敗しても）消す
+            with tempfile.TemporaryDirectory(prefix="confcut-denoise-") as tmpdir:
+                encode(s, enc, start, dur, out, denoised_input(start, dur, s["id"], tmpdir))
+        else:
+            encode(s, enc, start, dur, out, audio_input(start, dur))
+
+    def encode(s, enc, start, dur, out, ain):
         tmp = out.with_name(out.stem + ".part.mp4")
         base = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
         if fix_audio:
             # 書き出し済みの映像はそのままコピーし、音声だけ作り直す
-            cmd = [*base, "-i", str(out), *audio_input(start, dur), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"]
+            cmd = [*base, "-i", str(out), *ain, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"]
         else:
             cmd = [*base, "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(p.video)]
-            if source == "external":
-                cmd += [*audio_input(start, dur), "-map", "0:v:0", "-map", "1:a:0"]
+            if source == "external" or s["id"] in denoise:
+                cmd += [*ain, "-map", "0:v:0", "-map", "1:a:0"]
             else:
                 cmd += ["-map", "0:v:0", "-map", "0:a:0"]
             if s["id"] in vfilters:
                 cmd += ["-vf", vfilters[s["id"]]]
             cmd += vcodec[enc]
-        af, measured = audio_filter(start, dur, s["id"])
+        af, measured = audio_filter(ain, dur, s["id"])
         cmd += ["-af", af, "-c:a", "aac", "-b:a", str(c["audio_bitrate"]), "-movflags", "+faststart", str(tmp)]
         loud = f"  音量 {measured:.1f} → {c['lufs']} LUFS" if measured is not None else ""
         print(f'== [{enc}] {s["id"]} {p.clock(s["start"])} {dur / 60:.1f}分{loud}', flush=True)
