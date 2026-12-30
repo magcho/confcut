@@ -6,12 +6,14 @@
   POST /save      If-Match に読んだときの版を付けて送る。版が違えば 409、版がなければ 428 で断り、ファイルは変えない。
                   保存できたら新しい版を ETag で返す（ページは次の保存にそれを使う）
 """
+import contextlib
 import errno
 import functools
 import hashlib
 import json
 import math
 import os
+import stat
 import tempfile
 import sys
 import threading
@@ -114,20 +116,32 @@ def check_segments(data):
         if not isinstance(x, dict) or not {"id", "start", "end"} <= set(x):
             raise ValueError(f"id / start / end のない区間があります: {x!r}")
         for k in ("start", "end"):
-            if isinstance(x[k], bool) or not isinstance(x[k], (int, float)):
+            if isinstance(x[k], bool) or not isinstance(x[k], (int, float)) or not math.isfinite(x[k]):
                 raise ValueError(f"{x['id']} の {k} が数ではありません: {x[k]!r}")
     return data
 
 
+# 普通に作ったファイルと同じ権限。umask は読むだけでも書きかえが要るので、スレッドが動き出す前の読み込み時に一度だけ読む
+_umask = os.umask(0)
+os.umask(_umask)
+NEW_FILE_MODE = 0o666 & ~_umask
+
+
 def write_atomic(path, raw):
     """同じフォルダの一時ファイルに書いてから置きかえる（一時ファイルは毎回別の名前にして、ほかの書き込みとぶつけない）"""
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = NEW_FILE_MODE
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f"{path.stem}.", suffix=".part.json")
     try:
         with os.fdopen(fd, "wb") as w:
+            os.fchmod(w.fileno(), mode)  # mkstemp は 0600 で作るので、前のファイルの権限に合わせる
             w.write(raw)
         os.replace(tmp, path)
     except BaseException:
-        os.unlink(tmp)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
         raise
 
 
@@ -136,7 +150,7 @@ def make_handler(p):
 
     class Handler(RangeRequestHandler):
         def send_json(self, status, obj, version=None):
-            body = json.dumps(obj, ensure_ascii=False).encode()
+            body = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))

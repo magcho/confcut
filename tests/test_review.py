@@ -107,6 +107,7 @@ def test_broken_json_is_rejected_and_keeps_previous_save(review_server):
     [{"id": "s01", "start": "1", "end": 2}],  # start が数でない
     [{"id": "s01", "start": 1, "end": None}],  # end が数でない
     [{"id": "s01", "start": True, "end": 2}],  # 真偽値は数として扱わない
+    [{"id": "s01", "start": float("nan"), "end": 2}],  # NaN
 ])
 def test_unexpected_shape_is_rejected(review_server, body):
     status, _ = review_server.save(body)
@@ -286,3 +287,12 @@ def test_concurrent_saves_leave_no_temp_files(review_server):
         t.join()
     assert sorted(x.name for x in review_server.project.root.iterdir() if "part" in x.name) == []
     assert review_server.saved()[0]["id"] == "s01"
+
+
+def test_save_keeps_file_permissions(review_server):
+    review_server.save(SEGS)
+    f = review_server.project.final_json
+    assert f.stat().st_mode & 0o777 != 0o600  # 一時ファイルの 0600 のままにならない
+    f.chmod(0o640)
+    review_server.save(SEGS[:1])
+    assert f.stat().st_mode & 0o777 == 0o640
