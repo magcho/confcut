@@ -81,11 +81,16 @@ def test_out_name_sanitizes_and_fills_missing_fields(tmp_path):
     assert len(p.out_name({"id": "x1", "title": "あ" * 200})) == 80
 
 
+def test_default_test_project_has_no_external_audio(project):
+    assert project.audio_files == []
+
+
 class TestExternalInput:
     @pytest.fixture
-    def p(self, project):
+    def p(self, tmp_path):
+        project = make_project(tmp_path / "proj", audio_files=["../raw/a.wav", "../raw/b.wav", "../raw/c.wav"])
         project.cfg["audio"]["offset"] = 1.5
-        project.__dict__["audio_lengths"] = [100.0, 100.0]
+        project.__dict__["audio_lengths"] = [100.0, 100.0, 100.0]
         return project
 
     def test_within_first_file_seeks_directly(self, p):
