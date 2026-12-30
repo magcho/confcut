@@ -5,6 +5,7 @@ import re
 import sys
 from pathlib import Path
 
+from . import __version__
 from .project import Project, media_duration
 
 EVENT_TEMPLATE = {
@@ -98,6 +99,7 @@ def cmd_status(p):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="confcut", description="カンファレンス録画をセッションごとの動画に切り出す")
     ap.add_argument("-C", "--project", default=".", help="プロジェクトフォルダ（event.json のある場所、既定はカレント）")
+    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="<command>")
 
     s = sub.add_parser("init", help="プロジェクトを作る（event.json と timetable.json の雛形）")

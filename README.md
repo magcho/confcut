@@ -45,13 +45,26 @@
 ## インストール
 
 ```bash
-git clone https://github.com/magcho/confcut.git
-uv tool install --editable ./confcut
-confcut --help
+uv tool install git+https://github.com/magcho/confcut@v0.2.0
+confcut --version
 ```
 
-`uv tool install` すると `confcut` コマンドがどこからでも使えます。入れたくない場合は `uv run --project ./confcut confcut ...` でも動きます。
+`uv tool install` すると `confcut` コマンドがどこからでも使えます。`@v0.2.0` は入れる版のタグです。版ごとの変更は [CHANGELOG.md](CHANGELOG.md) と [リリースのページ](https://github.com/magcho/confcut/releases) にあります。
 初回の文字起こしでモデル（約1.6GB）がダウンロードされます。
+
+### 新しい版に上げる
+
+新しい版のタグを指定して、もう一度 `uv tool install` します。今入っているものが置きかわります。
+
+```bash
+uv tool install git+https://github.com/magcho/confcut@v0.3.0   # 例: v0.3.0 に上げる
+```
+
+タグを指定して入れたものは、`uv tool upgrade confcut` では新しい版に上がりません。上げる前に、CHANGELOG の「動きが変わる点」を確かめてください。
+
+### clone して入れている場合
+
+これまでの手順（`git clone` して `uv tool install --editable`）で入れている場合も、上のタグを指定したコマンドをそのまま動かせば置きかわります。clone したフォルダは、それ以降は使われません。手元でコードを直す場合は、[開発](#開発) の手順で入れてください。
 
 ## 使い方の流れ
 
@@ -280,6 +293,15 @@ confcut export --audio-source video  # 外部音声があっても録画の音�
 
 ## 開発
 
+手元でコードを直しながら使う場合は、clone して編集可能モードで入れます。`git pull` した時点の `main` がそのまま `confcut` コマンドになります。
+
+```bash
+git clone https://github.com/magcho/confcut.git
+uv tool install --editable ./confcut
+```
+
+`uv tool install` をせずに `uv run --project ./confcut confcut ...` で動かすこともできます。
+
 ```bash
 uv sync                # 開発用の pytest / ruff も入ります
 uv run pytest          # テスト（ffmpeg や OCR を使わない部分）
@@ -289,6 +311,7 @@ uv run ruff check .    # lint
 テストと lint は Linux でも動きます（CI は Linux で回しています）。Linux では文字起こし（mlx-whisper）と OCR（ocrmac）が入らないので、`transcribe` や `segment` などの本番の処理は macOS でしか動きません。
 
 モジュールの役割、テストの書き方、設計方針（採用しなかった案を含む）は [AGENTS.md](AGENTS.md) にまとめています。
+リリースの手順と版の上げ方は [docs/releasing.md](docs/releasing.md) にあります。
 
 ## ライセンス
 

@@ -45,3 +45,12 @@ def test_status_runs_on_fresh_project(sample_dir, capsys):
     cli.main(["-C", str(sample_dir), "status"])
     out = capsys.readouterr().out
     assert "Example Conf 2026 Track A" in out and "segment" in out
+
+
+def test_version_option_prints_installed_version(capsys):
+    from confcut import __version__
+
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--version"])
+    assert e.value.code == 0
+    assert capsys.readouterr().out.strip() == f"confcut {__version__}"

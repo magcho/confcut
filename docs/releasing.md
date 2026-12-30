@@ -1,0 +1,33 @@
+# リリースの手順
+
+confcut は、タグ（`vX.Y.Z`）と GitHub リリースで版を区切って配っています。使う人はタグを指定して入れるので（[README のインストール](../README.md#インストール)）、`main` にマージしただけでは使う人の手元は変わりません。
+
+## 版の上げ方
+
+0.x のあいだは次のように上げます。
+
+- **マイナー版（0.2.0 → 0.3.0）**: 動きが変わる変更を含むとき。たとえば設定の既定値の変更、設定項目の名前や意味の変更、出力ファイルの名前や形の変更、サブコマンドやオプションの削除など、使う人が設定を書き足さないと前と同じ結果にならないもの
+- **パッチ版（0.2.0 → 0.2.1）**: それ以外の直しや、前と同じ結果のまま使える追加だけのとき
+
+版は `pyproject.toml` の `version` だけに書きます。`confcut.__version__` と `confcut --version` は、そこからインストール時に読みます。
+
+## 手順
+
+1. 版を上げる PR を作る
+   - `pyproject.toml` の `version` を上げ、`uv lock` で `uv.lock` も合わせる（CI は `uv sync --locked` なので、合わせないと落ちます）
+   - `CHANGELOG.md` に `## [X.Y.Z]` の節を足し、前の版からの変更を書く。動きが変わる点は、元に戻すやり方と一緒に「動きが変わる点」に書く
+   - README のインストール手順のタグ（`@vX.Y.Z`）を新しい版に書きかえる（テストで `pyproject.toml` の版と合っているか確かめています）
+2. PR をマージする
+3. マージしたコミットにタグを付けて push する
+
+   ```bash
+   git fetch origin
+   git tag vX.Y.Z origin/main
+   git push origin vX.Y.Z
+   ```
+
+4. タグの push で `.github/workflows/release.yml` が動き、`CHANGELOG.md` のその版の節をノートにした GitHub リリースができる
+   - マージしてからタグを push するまでのあいだは、README に書いたタグがまだありません。間を空けずに push してください
+   - タグと `pyproject.toml` の `version` が合わないとき、`CHANGELOG.md` にその版の節がないか中身が空のときは、リリースを作らずに失敗します。直したら、タグを消して（`git push origin :refs/tags/vX.Y.Z` と `git tag -d vX.Y.Z`）付け直してください
+
+ノートを手元で確かめるには、`python3 .github/scripts/release_notes.py vX.Y.Z` を動かします。
