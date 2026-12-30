@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   lint:
-    # ruff だけを入れて動かす（本体の依存は入れない）。結果がすぐ返る
+    # 開発用の依存グループ（ruff と pytest）だけを入れて動かす（本体の依存は入れない）。結果がすぐ返る
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
