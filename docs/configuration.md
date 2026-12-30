@@ -93,6 +93,9 @@
 | `highpass` | `80` | 低域カット（Hz）。空調や振動のノイズを減らす。`0` で無効 |
 | `video_filters` | `{}` | セッション id ごとの ffmpeg 映像フィルタ（下記） |
 | `audio_filters` | `{}` | セッション id ごとの ffmpeg 音声フィルタ。`highpass` の後、音量を測る前にかかる（例: `{"s03": "anlmdn=s=0.0002"}` でヒスノイズを減らす）。変えたら `--only <id> --fix-audio` で音声だけ作り直せます |
+| `denoise` | `{}` | DeepFilterNet3 でノイズ除去するセッション（[下記](#denoise-の例)）。書いたセッションだけにかかる |
+| `denoise_atten_lim_db` | `100` | `denoise` で `atten_lim_db` を書かなかったセッションの減衰の上限（dB）。`100` は上限なし（いちばん強い） |
+| `deep_filter` | `"deep-filter"` | DeepFilterNet のコマンド。PATH にないときは実行ファイルのパスを書く（プロジェクトフォルダからの相対パスか絶対パス） |
 
 - `pad` や切り位置を変えたあとに `--fix-audio` で音声だけ作り直すと、映像と音声の位置と長さがずれます。`--force`（切り位置を変えたセッションだけなら `--only <id> --force`）で作り直してください。`pad` の既定が `2.0` だった版で書き出した動画も同じです
 
@@ -109,6 +112,42 @@
 - ffmpeg はプロジェクトフォルダで実行されるので、LUT などのファイルはプロジェクトフォルダからの相対パスで書けます
 - `t` は書き出す動画の先頭からの秒です。`pad` を足しているときは動画の先頭が区間の開始より `pad` 秒前になるので、区間の開始から数えた秒は `t - pad` です
 - `--fix-audio` は映像をコピーするだけなので、フィルタを変えたら `--only <id> --force` で作り直してください
+
+#### denoise の例
+
+録音レベルが低くて、音量をそろえるとヒスノイズ（サーッという音）が目立つセッションだけ、DeepFilterNet3 でノイズを除きます。
+
+```json
+"denoise": {
+  "s03": true,
+  "s07": {"atten_lim_db": 18}
+}
+```
+
+- `true` なら `denoise_atten_lim_db`（既定 `100`）の強さでかけます。`{"atten_lim_db": 数値}` でセッションごとに変えられます。数値はノイズを最大で何 dB 下げるかで、小さいほど元の音が多く残り、弱めになります（`0` はかけないのと同じ。DeepFilterNet は 0.01 未満を素通しにするので、それも同じに扱います）。`12`〜`18` あたりも試して、聞いて決めてください
+- `false` を書くか、そのセッションを書かなければかかりません（区間にない id を書いたときは、書き出しの最初に注意を出して、そのままかけずに書き出します）。**標準ではどのセッションにもかけません**（聞き比べて、全セッションの標準にはしないことにしました）
+- かかる順番は「区間の音声を切り出す（外部音声があればそちら）→ **DeepFilterNet3** → `highpass` → `audio_filters` → 音量を測ってゲイン → リミッター」です。ゲインで持ち上げる前の元の音にかけるほうが、声が自然に残ります
+- 変えたら `confcut export --only <id> --fix-audio` で音声だけ作り直せます
+- 切り出した音声（48kHz・16bit の WAV）と DeepFilterNet3 の出力は一時フォルダ（macOS では `$TMPDIR` の下）に置き、セッションを書き出し終えたら（失敗しても）消します。1時間のモノラル音声で約0.7GB の空きが要ります（ステレオならその倍）。ノイズ除去するセッションは切り出しから書き出しの終わりまでを同時に2つまでにしているので、最大でその2つ分です
+- DeepFilterNet3 は CPU で動き、区間の音声をまるごとメモリに読むので、そのセッションの書き出しはふだんより時間とメモリを使います。ノイズ除去は同時に2セッションまでにしています
+
+#### deep-filter の入れ方
+
+DeepFilterNet3 は Python の依存には入れておらず、[DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) のコマンド `deep-filter` を外部コマンドとして呼びます。`denoise` を使うときだけ必要です。
+
+1. [DeepFilterNet のリリース](https://github.com/Rikorose/DeepFilterNet/releases)から Apple Silicon 用のバイナリ（`deep-filter-0.5.6-aarch64-apple-darwin` など、名前に `aarch64-apple-darwin` が付いたもの）をダウンロードする。DeepFilterNet3 のモデルが組み込まれています
+2. 実行できるようにして、PATH の通った場所に `deep-filter` という名前で置く
+
+   ```bash
+   chmod +x deep-filter-0.5.6-aarch64-apple-darwin
+   xattr -d com.apple.quarantine deep-filter-0.5.6-aarch64-apple-darwin  # ブラウザで落とした場合に Gatekeeper に止められないように（No such xattr と出たら不要だったということで、問題ありません）
+   mv deep-filter-0.5.6-aarch64-apple-darwin ~/.local/bin/deep-filter
+   deep-filter --version
+   ```
+
+3. PATH に置かない場合は、`event.json` の `export.deep_filter` に実行ファイルのパスを書く
+
+`denoise` に書いたセッションを書き出すのに `deep-filter` が見つからないときは、書き出しを始める前にエラーで止まります。
 
 ## timetable.json
 

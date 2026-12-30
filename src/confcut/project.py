@@ -43,6 +43,9 @@ DEFAULTS = {
         "highpass": 80,
         "video_filters": {},
         "audio_filters": {},
+        "denoise": {},
+        "denoise_atten_lim_db": 100,
+        "deep_filter": "deep-filter",
     },
 }
 

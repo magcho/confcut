@@ -7,7 +7,7 @@ AI エージェントや、新しく開発に加わる人向けのメモです�
 - 本番の処理は macOS（Apple Silicon）専用です。`ocrmac`（テロップの OCR）は pyobjc に依存していて macOS でしか動かず、`mlx-whisper`（文字起こし）は Apple Silicon の GPU（Metal）向けです。
 - この 2 つは `pyproject.toml` の環境マーカー（`sys_platform == 'darwin'`）で macOS のときだけ入ります。Linux でも `uv sync` は通り、テストと lint は動きますが、`transcribe` や `segment` などの本番の処理は動きません。
 - Python は 3.12（`requires-python = ">=3.12,<3.13"`）。依存は uv で管理し、`uv.lock` をコミットしています。
-- 実行時に `ffmpeg` / `ffprobe` を呼びます（Python の依存ではなく、別に入れる前提）。
+- 実行時に `ffmpeg` / `ffprobe` を呼びます（Python の依存ではなく、別に入れる前提）。`export.denoise` を使うときだけ、DeepFilterNet のコマンド `deep-filter` も呼びます（同じく外部コマンド。`export.deep_filter` で場所を指定でき、見つからなければ書き出しの前に止めます）。
 
 ## コマンド
 
@@ -40,7 +40,7 @@ uv run ruff check .    # lint
 | `transcribe` | `transcribe.py` | 文字起こし（確認画面の補助。区間の検出には使わない） | `transcript/chunk_*.json` |
 | `analyze` | `cli.py` | prepare → layout → segment → transcribe をまとめて実行 | — |
 | `review` | `review.py`, `review_template.html` | 確認画面を作り、ローカルサーバーで配信。開いたときに `GET /segments` で今の内容と版を読み、調整は版（`If-Match`）を付けて `POST /save` で保存。版が違えば上書きせずに断る | `review/`, `segments_final.json` |
-| `export` | `export.py` | セッションごとの動画を書き出す | `out/*.mp4` |
+| `export` | `export.py` | セッションごとの動画を書き出す（選んだセッションだけ DeepFilterNet3 でノイズ除去） | `out/*.mp4` |
 | `clean` | `clean.py` | ファイルを素材・プロジェクト・書き出し・キャッシュ・その他に分けて一覧にし、`--yes` でキャッシュを消す。消す前に自動の値を固定する | `event.json` の `audio.offset`、`segments_final.json`（固定するときだけ） |
 
 - 設定は `event.json` を `project.DEFAULTS` に `deep_merge` したものです。新しい設定項目は `DEFAULTS` に既定値を足し、`docs/configuration.md` の表にも書いてください。
@@ -51,7 +51,7 @@ uv run ruff check .    # lint
 ## 実装の決まりごと
 
 - 外部コマンドは `project.run()`（`subprocess.run(..., check=True)` の薄い包み）か `subprocess.run` で呼びます。例外は `layout.py` のフレーム読み出しで、ここだけ `subprocess.Popen` を使っています。
-- 次のものは、一時ファイル（`.part.*`）に書いてから置きかえます: `prepare` の 16kHz WAV、`export` の動画、`review` の `/save`、`clean` が固定のために書く `event.json` と `segments_final.json`。途中で止めても壊れたファイルが残らないようにするためです。ほかの出力（`rms_1s.json`, `layout.json`, `segments.json`、確認画面のクリップなど）は直接書いています。
+- 次のものは、一時ファイル（`.part.*`）に書いてから置きかえます: `prepare` の 16kHz WAV、`export` の動画、`review` の `/save`、`clean` が固定のために書く `event.json` と `segments_final.json`。途中で止めても壊れたファイルが残らないようにするためです。`export.denoise` の中間の WAV は `tempfile.TemporaryDirectory`（`confcut-denoise-*`）に置き、そのセッションの書き出しが終われば失敗しても消します（プロジェクトフォルダの外なので `clean` の対象ではありません）。ほかの出力（`rms_1s.json`, `layout.json`, `segments.json`、確認画面のクリップなど）は直接書いています。
 - 再実行したときの動きは段階ごとに違います。`prepare`（WAV・音量・ズレ）、`transcribe`（チャンク）、`export`（書き出し済み動画）は作成済みを飛ばし、`segment` は OCR キャッシュ（`ocr_cache.json`）を使い回します。`review` は `review/clips/` のクリップを使い回し、`index.html` は毎回作り直します。`layout.json` と `segments.json` は毎回作り直し、`confcut sync` は呼ぶたびにズレを測り直します。`--force` があるのは `init` / `prepare` / `export` だけです（`segment` や `transcribe` に付けると引数のエラーになります）。
 - `segment` を作り直しても `segments_final.json`（確認画面で調整した区間）は残り、`export` はそちらを優先します（`Project.load_segments()`）。区間を作り直したのに書き出しに反映されないときは、ここを確認してください。
 - 新しい中間ファイルを足したら、`clean.CACHE_PATTERNS` にも足してください（フォルダとファイル名のパターンの組で、フォルダは完全一致）。パターンに当たらないファイルは「その他」として `clean` で消されません（消してよいものだけを書き並べる形にして、LUT など利用者のファイルを消さないため）。素材とプロジェクトファイルは、パターンに当たっても消しません。
@@ -68,7 +68,8 @@ uv run ruff check .    # lint
 
 ## 設計方針と、採用しなかった案
 
-- **書き出しの標準にノイズ除去は入れない。** ffmpeg の `anlmdn` を標準で入れる案は、聞き比べて採用しませんでした。ノイズが気になるセッションだけ `export.audio_filters` で個別に指定します（既定は `{}`）。
+- **書き出しの標準にノイズ除去は入れない。** ffmpeg の `anlmdn` を標準で入れる案は、聞き比べて採用しませんでした。ノイズが気になるセッションだけ個別に指定します。いちばん自然だったのは DeepFilterNet3 で、`export.denoise` に書いたセッションだけにかけます（既定は `{}`）。ffmpeg のフィルタで済むものは `export.audio_filters` で指定します（既定は `{}`）。
+- **DeepFilterNet3 はゲインの前、切り出した元の音にかける。** 聞き比べて採用したのは、ゲインやリミッターより前の元の音にかけてから音量をそろえる順番です（今の `audio_filters` はハイパスの後ろで、外部コマンドも挟めないので別の項目にしました）。ffmpeg のフィルタではないので、区間を 48kHz の WAV に切り出して `deep-filter -D -a <atten_lim_db>` に通し、その出力を `highpass` → `audio_filters` → 計測・ゲイン → リミッターに回します。`-D` は処理の遅れを詰めて映像と合わせるためで、出力の末尾が少し短くなる分は `apad` で区間の長さに戻します。中間の WAV は一時フォルダに置いて、セッションごとに消します。
 - **音量そろえに `loudnorm` は使わない。** 内部で 192kHz 処理になって遅く、ダイナミックモードでは音量が揺れるためです。区間全体のラウドネスを `ebur128` で測って一律にゲインをかけ、リミッターを通します（`export.py`）。`audio_filters` は音量を測る前にかかります。
 - **映像は x264 と VideoToolbox のワーカーで分担する**（既定は `["x264", "vt"]`）。VideoToolbox はエンコーダが 1 基なので、`vt` を 2 つ並べても速くなりません。
 - **文字起こしは区間の検出に使わない。** 境界の確認画面と、概要欄づくりの素材のためです。
