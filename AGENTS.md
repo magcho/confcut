@@ -39,21 +39,22 @@ uv run ruff check .    # lint
 | `export` | `export.py` | セッションごとの動画を書き出す | `out/*.mp4` |
 
 - 設定は `event.json` を `project.DEFAULTS` に `deep_merge` したものです。新しい設定項目は `DEFAULTS` に既定値を足し、`docs/configuration.md` の表にも書いてください。
-- 時刻は基本的に「録画の先頭からの秒」で扱います。実際の時刻（`recording_start` を基準にした `HH:MM[:SS]`。表示のほか、設定の `ref_time` や `calibrate` の引数にも使う）との変換は `Project.clock()`（秒 → 時刻）と `Project.to_rec()`（時刻または秒 → 秒）を使います。
+- 時刻は基本的に「録画の先頭からの秒」で扱います。その日の時刻（`HH:MM[:SS]`）は、表示のほか、設定の `ref_time` や `calibrate` の引数にも使います。
+- 秒と時刻の変換は `Project.clock()`（秒 → 時刻）と `Project.to_rec()`（時刻または秒 → 秒）で行います。基準は録画を始めた時刻の `recording_start`（`event.json`、なければ `timetable.json`）です。
 - `review_template.html` はビルドなしの 1 ファイルです。`review.build()` が `__DATA__` などの置き場所を文字列置換して `review/index.html` を作ります。
 
 ## 実装の決まりごと
 
 - 外部コマンドは `project.run()`（`subprocess.run(..., check=True)` の薄い包み）か `subprocess.run` で呼びます。例外は `layout.py` のフレーム読み出しで、ここだけ `subprocess.Popen` を使っています。
-- 時間のかかる出力と確認画面の保存は、一時ファイル（`.part.*`）に書いてから置きかえます（`prepare` の 16kHz WAV、`export` の動画、`review` の `/save`）。途中で止めても壊れたファイルが残らないようにするためです。小さな JSON（`rms_1s.json`, `layout.json`, `segments.json` など）は直接書いています。
-- 再実行したときの動きは段階ごとに違います。`prepare`（WAV・音量・ズレ）、`transcribe`（チャンク）、`export`（書き出し済み動画）は作成済みを飛ばし、`segment` は OCR キャッシュ（`ocr_cache.json`）を使い回します。`layout.json` と `segments.json` は毎回作り直します。`--force` があるのは `init` / `prepare` / `export` だけです（`segment` や `transcribe` に付けると引数のエラーになります）。
+- 次の 3 つは、一時ファイル（`.part.*`）に書いてから置きかえます: `prepare` の 16kHz WAV、`export` の動画、`review` の `/save`。途中で止めても壊れたファイルが残らないようにするためです。ほかの出力（`rms_1s.json`, `layout.json`, `segments.json`、確認画面のクリップなど）は直接書いています。
+- 再実行したときの動きは段階ごとに違います。`prepare`（WAV・音量・ズレ）、`transcribe`（チャンク）、`export`（書き出し済み動画）は作成済みを飛ばし、`segment` は OCR キャッシュ（`ocr_cache.json`）を使い回します。`review` は `review/clips/` のクリップを使い回し、`index.html` は毎回作り直します。`layout.json`、`segments.json`、`sync` のズレは毎回作り直します。`--force` があるのは `init` / `prepare` / `export` だけです（`segment` や `transcribe` に付けると引数のエラーになります）。
 - `segment` を作り直しても `segments_final.json`（確認画面で調整した区間）は残り、`export` はそちらを優先します（`Project.load_segments()`）。区間を作り直したのに書き出しに反映されないときは、ここを確認してください。
 - `mlx_whisper`（`transcribe.py`）と `ocrmac`（`segment.ocr()`）は、モジュールの先頭ではなく関数の中で読み込んでいます。
 - 利用者向けのメッセージ、コメント、ドキュメントは日本語です。コミットメッセージは英語で書いています。
 
 ## テスト
 
-- テストは ffmpeg や OCR を実際には動かしません。`subprocess.run` を差しかえて、組み立てたコマンドを確かめます（例: `tests/test_export.py` の `ffmpeg_calls` は `monkeypatch.setattr(export.subprocess, "run", ...)`）。`project.run()` も呼ぶたびに `subprocess.run` を引くので、同じ差しかえが効きます。
+- テストは ffmpeg や OCR を実際には動かしません。`subprocess.run` を差しかえて、組み立てたコマンドを確かめます（例: `tests/test_export.py` の `ffmpeg_calls` は `monkeypatch.setattr(export.subprocess, "run", ...)`）。`project.run()` も呼ばれた時点で `subprocess.run` を参照するので、同じ差しかえが効きます。
 - 区間検出は、OCR を通さずに `segment.match()` / `segment.norm()` / `segment.otsu()` を直接呼ぶか、合成した `layout.json` で `segment.talk_runs()` を確かめます（`tests/test_segment.py`）。
 - `Project` の `cached_property`（`video_info`, `audio_lengths`, `audio_offset` など）は、`project.__dict__["video_info"] = {...}` のように値を入れて ffprobe を避けます。
 - `tests/conftest.py` の `make_project()` と `project` fixture は、`examples/sample` の `event.json` / `timetable.json` を使ってプロジェクトを作ります。このサンプルには外部音声（`audio.files`）が 3 つ書かれているので、テストのプロジェクトも外部音声ありになります。録画の音声を使う経路を試すなら `project.audio_files = []` で空にしてください（`tests/test_export.py` の例）。逆に `tests/test_project.py` の `TestExternalInput` はこの 3 ファイルがある前提です。
