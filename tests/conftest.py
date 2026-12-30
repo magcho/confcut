@@ -1,3 +1,4 @@
+import copy
 import json
 import shutil
 from pathlib import Path
@@ -17,7 +18,7 @@ def make_project(root, event=None, timetable=None, audio_files=None):
     """
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
-    ev = json.loads((SAMPLE / "event.json").read_text()) if event is None else event
+    ev = json.loads((SAMPLE / "event.json").read_text()) if event is None else copy.deepcopy(event)
     tt = json.loads((SAMPLE / "timetable.json").read_text()) if timetable is None else timetable
     if event is None or audio_files is not None:
         ev["audio"] = {**ev.get("audio", {}), "files": list(audio_files or [])}

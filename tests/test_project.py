@@ -90,7 +90,7 @@ class TestExternalInput:
     def p(self, tmp_path):
         project = make_project(tmp_path / "proj", audio_files=["../raw/a.wav", "../raw/b.wav", "../raw/c.wav"])
         project.cfg["audio"]["offset"] = 1.5
-        project.__dict__["audio_lengths"] = [100.0, 100.0]
+        project.__dict__["audio_lengths"] = [100.0, 100.0, 100.0]
         return project
 
     def test_within_first_file_seeks_directly(self, p):
