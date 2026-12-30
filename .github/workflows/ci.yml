@@ -8,15 +8,30 @@ on:
 permissions:
   contents: read
 
+# 同じ PR に続けて push したときは、古い実行を止めて新しい方だけ回す
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  lint:
+    # ruff だけを入れて動かす（本体の依存は入れない）。結果がすぐ返る
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv run --locked --only-group dev ruff check .
+
   test:
-    # mlx / ocrmac が macOS（Apple Silicon）専用なので、arm64 の macOS ランナーで動かす
-    runs-on: macos-latest
+    # mlx-whisper / ocrmac は macOS のときだけ入る（pyproject.toml の環境マーカー）。
+    # テストは ffmpeg や OCR を差しかえて確かめているので、Linux で回せる
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
       - run: uv sync --locked
-      - run: uv run ruff check .
       - run: uv run pytest -q
