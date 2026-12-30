@@ -10,6 +10,7 @@
   export.denoise に書いたセッションだけ、切り出した音声に DeepFilterNet3（外部コマンド deep-filter）をかけてから
   上の処理に回す。ゲインの前の元の音にかけるほうが自然に聞こえるため。標準ではかけない。
 """
+import math
 import re
 import shutil
 import subprocess
@@ -41,10 +42,11 @@ def denoise_settings(c):
         if bad:
             raise SystemExit(f"export.denoise の {sid!r} に知らない項目があります: {sorted(bad)}（使えるのは {sorted(DENOISE_KEYS)}）")
         lim = v.get("atten_lim_db", c["denoise_atten_lim_db"])
-        if isinstance(lim, bool) or not isinstance(lim, (int, float)) or lim < 0:
+        if isinstance(lim, bool) or not isinstance(lim, (int, float)) or not math.isfinite(lim) or lim < 0:
             raise SystemExit(f"export.denoise の {sid!r} の atten_lim_db は 0 以上の数値で書いてください: {lim!r}")
-        if lim == 0:
-            continue  # 0 dB はノイズ除去なし。-D で先頭だけ詰まって音が早まるので、かけないのと同じに扱う
+        if lim < 0.01:
+            # deep-filter は 0.01 dB 未満だと素通しにする。そのとき -D で先頭だけ詰まって音が早まるので、かけないのと同じに扱う
+            continue
         out[sid] = {"atten_lim_db": lim}
     return out
 
@@ -77,12 +79,16 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
     if unknown:
         raise SystemExit(f"{src.name} にない id です: {sorted(unknown)}")
     denoise = denoise_settings(c)
+    typo = set(denoise) - {s["id"] for s in segs}
+    if typo:
+        print(f"注意: export.denoise に {src.name} にない id があります（かけません）: {sorted(typo)}", flush=True)
     # ノイズ除去するセッションがあるなら、書き出しを始める前に deep-filter があるか確かめる
     deep_filter = None
     if any(s["id"] in denoise for s in segs if not only or s["id"] in only):
         deep_filter = find_deep_filter(p, c["deep_filter"])
     # deep-filter は区間の音声をまるごとメモリに読み、中間の WAV も大きいので、
-    # 切り出しから deep-filter までを同時に進めるのは2セッションまでにする（--fix-audio はワーカーが4つ）
+    # ノイズ除去するセッションを同時に進めるのは2つまでにする（--fix-audio はワーカーが4つ）。
+    # 中間の WAV は書き出しが終わるまで残るので、切り出しから書き出しの終わりまでを数える
     deep_filter_slots = threading.Semaphore(2)
 
     def audio_input(start, dur):
@@ -93,16 +99,17 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
     def denoised_input(start, dur, sid, tmpdir):
         """区間の音声を切り出して DeepFilterNet3 をかけ、その WAV を読む ffmpeg 入力引数を返す。
         ゲインやハイパスより前の、元の音にかける。DeepFilterNet3 は 48kHz で処理するので 48kHz で切り出す。
-        deep-filter の出力は 16bit の WAV なので、切り出しも 16bit にして一時ファイルを小さくする。"""
+        deep-filter の出力は 16bit の WAV なので、切り出しも 16bit にして一時ファイルを小さくする。
+        aresample=first_pts=0: 録画の音声が映像より遅れて始まる（start_time > 0）とき、区間が録画の先頭にかかると
+        WAV にはその遅れが残らず音が早まるので、先頭を無音で埋めて区間の開始にそろえる。"""
         raw = Path(tmpdir) / f"{sid}.wav"
         out_dir = Path(tmpdir) / "denoised"
         print(f'.. {sid} ノイズ除去（DeepFilterNet3, atten_lim_db={denoise[sid]["atten_lim_db"]}）', flush=True)
-        with deep_filter_slots:
-            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *audio_input(start, dur), "-map", "0:a:0",
-                            "-ar", "48000", "-c:a", "pcm_s16le", str(raw)], check=True, cwd=p.root)
-            # -D: 処理の遅れ（数十ミリ秒）を詰めて映像と合わせる。-a: 減衰の上限（dB）。100 は上限なし
-            subprocess.run([deep_filter, "-D", "-a", str(denoise[sid]["atten_lim_db"]), "-o", str(out_dir), str(raw)],
-                           check=True, cwd=p.root)
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *audio_input(start, dur), "-map", "0:a:0",
+                        "-af", "aresample=first_pts=0", "-ar", "48000", "-c:a", "pcm_s16le", str(raw)], check=True, cwd=p.root)
+        # -D: 処理の遅れ（約30ms）を詰めて映像と合わせる。-a: 減衰の上限（dB）。100 は上限なし
+        subprocess.run([deep_filter, "-D", "-a", str(denoise[sid]["atten_lim_db"]), "-o", str(out_dir), str(raw)],
+                       check=True, cwd=p.root)
         return ["-i", str(out_dir / raw.name)]
 
     def audio_filter(ain, dur, sid):
@@ -135,7 +142,7 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
             return
         if s["id"] in denoise:
             # 中間の WAV は一時フォルダに置き、書き出しが終われば（失敗しても）消す
-            with tempfile.TemporaryDirectory(prefix="confcut-denoise-") as tmpdir:
+            with deep_filter_slots, tempfile.TemporaryDirectory(prefix="confcut-denoise-") as tmpdir:
                 encode(s, enc, start, dur, out, denoised_input(start, dur, s["id"], tmpdir))
         else:
             encode(s, enc, start, dur, out, audio_input(start, dur))
@@ -185,7 +192,7 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
                 s = queue.pop(0) if enc == "x264" else queue.pop()
             try:
                 export(s, enc)
-            except Exception as e:  # 失敗したセッションを記録して止める（スレッドだけ落ちて「完了」と出ないように）
+            except (Exception, SystemExit) as e:  # 失敗したセッションを記録して止める（スレッドだけ落ちて「完了」と出ないように）
                 errors.append((s["id"], e))
                 print(f'NG [{enc}] {s["id"]}: {e}', flush=True)
 

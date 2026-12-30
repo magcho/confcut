@@ -118,9 +118,9 @@ def test_denoise_runs_before_highpass_and_gain(project, ffmpeg_calls, deep_filte
     assert denoise_calls(ffmpeg_calls) == ["extract", "deep-filter", "measure", "output"]
     extract, df, measure, output = ffmpeg_calls
 
-    # 区間を 48kHz の WAV に切り出す（フィルタはかけない）
+    # 区間を 48kHz の WAV に切り出す（先頭を区間の開始にそろえるだけで、ほかのフィルタはかけない）
     assert extract[extract.index("-ss") + 1] == "100.000" and extract[extract.index("-t") + 1] == "100.000"
-    assert "-af" not in extract
+    assert extract[extract.index("-af") + 1] == "aresample=first_pts=0"
     assert extract[extract.index("-ar") + 1] == "48000"
     assert extract[extract.index("-map") + 1] == "0:a:0"
 
@@ -197,9 +197,11 @@ def test_denoise_with_external_audio(tmp_path, ffmpeg_calls, deep_filter):
     assert output[output.index("-i", output.index("-i") + 1) + 1].endswith("/denoised/s01.wav")
 
 
-def test_denoise_atten_lim_zero_is_off(project, ffmpeg_calls, monkeypatch):
+@pytest.mark.parametrize("lim", [0, 0.005])
+def test_denoise_atten_lim_zero_is_off(project, ffmpeg_calls, monkeypatch, lim):
+    # deep-filter は 0.01 dB 未満を素通しにするので、-D で音が早まらないよう deep-filter を呼ばない
     monkeypatch.setattr(export.shutil, "which", lambda cmd: None)
-    project.cfg["export"] |= {"denoise": {"s01": {"atten_lim_db": 0}, "s02": True}, "denoise_atten_lim_db": 0}
+    project.cfg["export"] |= {"denoise": {"s01": {"atten_lim_db": lim}, "s02": True}, "denoise_atten_lim_db": 0}
     export.main(project, workers=["x264"])
     assert "deep-filter" not in denoise_calls(ffmpeg_calls)
 
@@ -272,6 +274,8 @@ def test_denoise_must_be_a_dict(project, ffmpeg_calls):
     ({"atten": 10}, "知らない項目"),
     ({"atten_lim_db": -1}, "0 以上の数値"),
     ({"atten_lim_db": "100"}, "0 以上の数値"),
+    ({"atten_lim_db": float("nan")}, "0 以上の数値"),
+    ({"atten_lim_db": float("inf")}, "0 以上の数値"),
 ])
 def test_denoise_rejects_bad_settings(project, ffmpeg_calls, deep_filter, value, message):
     project.cfg["export"]["denoise"] = {"s01": value}
@@ -285,3 +289,73 @@ def test_denoise_false_is_off(project, ffmpeg_calls, monkeypatch):
     project.cfg["export"]["denoise"] = {"s01": False}
     export.main(project, only=["s01"], workers=["x264"])
     assert denoise_calls(ffmpeg_calls) == ["measure", "output"]
+
+
+def test_denoise_without_normalize(project, ffmpeg_calls, deep_filter):
+    project.cfg["export"] |= {"denoise": {"s01": True}, "normalize": False}
+    export.main(project, only=["s01"], workers=["x264"])
+    assert denoise_calls(ffmpeg_calls) == ["extract", "deep-filter", "output"]
+    output = ffmpeg_calls[-1]
+    assert output[output.index("-af") + 1] == "apad=whole_dur=100.000,highpass=f=80"
+
+
+def test_denoise_with_split_external_audio(tmp_path, ffmpeg_calls, deep_filter):
+    files = [tmp_path / "rec.wav", tmp_path / "rec-1.wav"]
+    for f in files:
+        f.touch()
+    p = make_project(tmp_path / "ext", audio_files=[str(f) for f in files])
+    p.segments_json.write_text(json.dumps([{"id": "s01", "title": "a", "start": 100, "end": 200}]))
+    p.__dict__["audio_lengths"] = [150.0, 10000.0]  # 区間が2つのファイルにまたがる
+    p.__dict__["audio_offset"] = 0.0
+    p.cfg["export"]["denoise"] = {"s01": True}
+    export.main(p, only=["s01"], workers=["x264"])
+    assert denoise_calls(ffmpeg_calls) == ["extract", "deep-filter", "measure", "output"]
+    extract = ffmpeg_calls[0]
+    # concat で切り出してからノイズ除去し、計測と書き出しはノイズ除去した WAV を読む
+    assert extract[extract.index("-f") + 1] == "concat"
+    assert extract[extract.index("-ss") + 1] == "100.000"
+    for cmd in ffmpeg_calls[2:]:
+        assert not any(a.endswith("concat.txt") for a in cmd)
+
+
+def test_denoise_warns_unknown_id(project, ffmpeg_calls, monkeypatch, capsys):
+    monkeypatch.setattr(export.shutil, "which", lambda cmd: None)
+    project.cfg["export"]["denoise"] = {"s99": True}
+    export.main(project, only=["s01"], workers=["x264"])
+    assert "s99" in capsys.readouterr().out
+    assert denoise_calls(ffmpeg_calls) == ["measure", "output"]
+
+
+def test_denoise_runs_at_most_two_sessions_at_once(project, ffmpeg_calls, deep_filter, monkeypatch):
+    # 中間の WAV は書き出しが終わるまで残るので、一時フォルダが同時にあるのは2セッションまでにする（--fix-audio はワーカーが4つ）
+    import threading
+    import time
+
+    project.segments_json.write_text(json.dumps([
+        {"id": f"s{i}", "title": "a", "start": 100 * i, "end": 100 * i + 50} for i in range(1, 5)
+    ]))
+    project.cfg["export"]["denoise"] = {f"s{i}": True for i in range(1, 5)}
+    project.out_dir.mkdir(exist_ok=True)
+    for s in json.loads(project.segments_json.read_text()):
+        (project.out_dir / f"{project.out_name(s)}.mp4").touch()
+    real_tmp = export.tempfile.TemporaryDirectory
+    lock = threading.Lock()
+    live, peak = [0], [0]
+
+    class TrackedTmp(real_tmp):
+        def __enter__(self):
+            with lock:
+                live[0] += 1
+                peak[0] = max(peak[0], live[0])
+            time.sleep(0.05)
+            return super().__enter__()
+
+        def __exit__(self, *exc):
+            with lock:
+                live[0] -= 1
+            return super().__exit__(*exc)
+
+    monkeypatch.setattr(export.tempfile, "TemporaryDirectory", TrackedTmp)
+    export.main(project, fix_audio=True)
+    assert len([c for c in ffmpeg_calls if c[0] == DEEP_FILTER]) == 4
+    assert peak[0] == 2
