@@ -4,7 +4,8 @@ AI エージェントや、新しく開発に加わる人向けのメモです�
 
 ## 前提
 
-- macOS（Apple Silicon）専用です。`ocrmac`（テロップの OCR、pyobjc に依存）は macOS 専用、`mlx-whisper`（文字起こし）は Apple Silicon の GPU（Metal）向けです。そのため CI も macOS で動かしています（`uv.lock` でも `pyobjc-core` と `mlx-metal` には macOS 用の wheel しかありません）。
+- macOS（Apple Silicon）専用です。`ocrmac`（テロップの OCR）は pyobjc に依存していて macOS でしか動かず、`mlx-whisper`（文字起こし）は Apple Silicon の GPU（Metal）向けです。
+- Linux では `uv sync` が pyobjc のビルドで失敗します。そのため CI も macOS で動かしています。
 - Python は 3.12（`requires-python = ">=3.12,<3.13"`）。依存は uv で管理し、`uv.lock` をコミットしています。
 - 実行時に `ffmpeg` / `ffprobe` を呼びます（Python の依存ではなく、別に入れる前提）。
 
@@ -26,7 +27,7 @@ uv run ruff check .    # lint
 
 | サブコマンド | ファイル | 内容 | 主な出力（プロジェクトフォルダ内） |
 |---|---|---|---|
-| `init` / `status` | `cli.py` | 雛形づくり、進み具合の表示 | `event.json`, `timetable.json` |
+| `init` / `status` | `cli.py` | 雛形づくり、進み具合の表示 | `event.json`, `timetable.json`（`init` のみ） |
 | （共通） | `project.py` | 設定の既定値 `DEFAULTS`、出力の場所、時刻の変換、外部音声の読み方 | — |
 | `calibrate` | `calibrate.py` | 切り抜き位置の確認画像と OCR 結果 | `calibrate/*.jpg` |
 | `prepare` / `sync` | `prepare.py` | 16kHz 音声、1 秒ごとの音量、外部音声とのズレ | `audio/` |
@@ -38,14 +39,15 @@ uv run ruff check .    # lint
 | `export` | `export.py` | セッションごとの動画を書き出す | `out/*.mp4` |
 
 - 設定は `event.json` を `project.DEFAULTS` に `deep_merge` したものです。新しい設定項目は `DEFAULTS` に既定値を足し、`docs/configuration.md` の表にも書いてください。
-- 時刻は基本的に「録画の先頭からの秒」で扱います。表示用の時刻（`HH:MM:SS`）との変換は `Project.clock()` と `Project.to_rec()` を使います。
+- 時刻は基本的に「録画の先頭からの秒」で扱います。実際の時刻（`recording_start` を基準にした `HH:MM[:SS]`。表示のほか、設定の `ref_time` や `calibrate` の引数にも使う）との変換は `Project.clock()`（秒 → 時刻）と `Project.to_rec()`（時刻または秒 → 秒）を使います。
 - `review_template.html` はビルドなしの 1 ファイルです。`review.build()` が `__DATA__` などの置き場所を文字列置換して `review/index.html` を作ります。
 
 ## 実装の決まりごと
 
-- 外部コマンドは `project.run()`（`subprocess.run(..., check=True)` の薄い包み）か `subprocess.run` で呼びます。
+- 外部コマンドは `project.run()`（`subprocess.run(..., check=True)` の薄い包み）か `subprocess.run` で呼びます。例外は `layout.py` のフレーム読み出しで、ここだけ `subprocess.Popen` を使っています。
 - 時間のかかる出力と確認画面の保存は、一時ファイル（`.part.*`）に書いてから置きかえます（`prepare` の 16kHz WAV、`export` の動画、`review` の `/save`）。途中で止めても壊れたファイルが残らないようにするためです。小さな JSON（`rms_1s.json`, `layout.json`, `segments.json` など）は直接書いています。
 - 再実行したときの動きは段階ごとに違います。`prepare`（WAV・音量・ズレ）、`transcribe`（チャンク）、`export`（書き出し済み動画）は作成済みを飛ばし、`segment` は OCR キャッシュ（`ocr_cache.json`）を使い回します。`layout.json` と `segments.json` は毎回作り直します。`--force` があるのは `init` / `prepare` / `export` だけです（`segment` や `transcribe` に付けると引数のエラーになります）。
+- `segment` を作り直しても `segments_final.json`（確認画面で調整した区間）は残り、`export` はそちらを優先します（`Project.load_segments()`）。区間を作り直したのに書き出しに反映されないときは、ここを確認してください。
 - `mlx_whisper`（`transcribe.py`）と `ocrmac`（`segment.ocr()`）は、モジュールの先頭ではなく関数の中で読み込んでいます。
 - 利用者向けのメッセージ、コメント、ドキュメントは日本語です。コミットメッセージは英語で書いています。
 
