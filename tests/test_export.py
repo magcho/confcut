@@ -189,6 +189,34 @@ def test_denoise_with_external_audio(tmp_path, ffmpeg_calls, deep_filter):
     # 外部音声（差し替える素材）のほうを切り出してノイズ除去する
     assert extract[extract.index("-i") + 1] == str(ext)
     assert extract[extract.index("-ss") + 1] == "101.500"
+    # 計測と書き出しは外部音声ではなく、ノイズ除去した WAV を読む
+    for cmd in ffmpeg_calls[2:]:
+        assert str(ext) not in cmd
+    output = ffmpeg_calls[-1]
+    assert output[output.index("-map", output.index("-map") + 1) + 1] == "1:a:0"
+    assert output[output.index("-i", output.index("-i") + 1) + 1].endswith("/denoised/s01.wav")
+
+
+def test_denoise_atten_lim_zero_is_off(project, ffmpeg_calls, monkeypatch):
+    monkeypatch.setattr(export.shutil, "which", lambda cmd: None)
+    project.cfg["export"] |= {"denoise": {"s01": {"atten_lim_db": 0}, "s02": True}, "denoise_atten_lim_db": 0}
+    export.main(project, workers=["x264"])
+    assert "deep-filter" not in denoise_calls(ffmpeg_calls)
+
+
+def test_deep_filter_must_be_a_string(project, ffmpeg_calls):
+    project.cfg["export"] |= {"denoise": {"s01": True}, "deep_filter": None}
+    with pytest.raises(SystemExit, match="文字列で"):
+        export.main(project, workers=["x264"])
+
+
+def test_unexpected_error_in_worker_fails_the_run(project, ffmpeg_calls, monkeypatch):
+    def broken(cmd, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(export.subprocess, "run", broken)
+    with pytest.raises(SystemExit, match="失敗"):
+        export.main(project, only=["s01"], workers=["x264"])
 
 
 def test_denoise_without_deep_filter_stops_before_export(project, ffmpeg_calls, monkeypatch):

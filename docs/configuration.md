@@ -124,12 +124,12 @@
 }
 ```
 
-- `true` なら `denoise_atten_lim_db`（既定 `100`）の強さでかけます。`{"atten_lim_db": 数値}` でセッションごとに変えられます。数値はノイズを最大で何 dB 下げるかで、小さいほど元の音が多く残り、弱めになります（`0` ではノイズ除去なし）。`12`〜`18` あたりも試して、聞いて決めてください
-- `false` を書くか、そのセッションを書かなければかかりません。**標準ではどのセッションにもかけません**（聞き比べて、全セッションの標準にはしないことにしました）
+- `true` なら `denoise_atten_lim_db`（既定 `100`）の強さでかけます。`{"atten_lim_db": 数値}` でセッションごとに変えられます。数値はノイズを最大で何 dB 下げるかで、小さいほど元の音が多く残り、弱めになります（`0` はかけないのと同じ）。`12`〜`18` あたりも試して、聞いて決めてください
+- `false` を書くか、そのセッションを書かなければかかりません（id を書き間違えたときも、何も言わずにかけずに書き出します）。**標準ではどのセッションにもかけません**（聞き比べて、全セッションの標準にはしないことにしました）
 - かかる順番は「区間の音声を切り出す（外部音声があればそちら）→ **DeepFilterNet3** → `highpass` → `audio_filters` → 音量を測ってゲイン → リミッター」です。ゲインで持ち上げる前の元の音にかけるほうが、声が自然に残ります
 - 変えたら `confcut export --only <id> --fix-audio` で音声だけ作り直せます
-- 切り出した音声（48kHz・16bit の WAV）と DeepFilterNet3 の出力は一時フォルダ（macOS では `$TMPDIR` の下）に置き、セッションを書き出し終えたら（失敗しても）消します。1時間のモノラル音声で約0.7GB の空きが要ります（ステレオならその倍）
-- DeepFilterNet3 は CPU で動き、区間の音声をまるごとメモリに読むので、そのセッションの書き出しはふだんより時間とメモリを使います。同時に動かすのは2セッションまでにしています
+- 切り出した音声（48kHz・16bit の WAV）と DeepFilterNet3 の出力は一時フォルダ（macOS では `$TMPDIR` の下）に置き、セッションを書き出し終えたら（失敗しても）消します。1時間のモノラル音声で約0.7GB の空きが要ります（ステレオならその倍）。ノイズ除去は同時に2セッションまで進めるので、最大でその2つ分です
+- DeepFilterNet3 は CPU で動き、区間の音声をまるごとメモリに読むので、そのセッションの書き出しはふだんより時間とメモリを使います。ノイズ除去は同時に2セッションまでにしています
 
 #### deep-filter の入れ方
 
@@ -140,7 +140,7 @@ DeepFilterNet3 は Python の依存には入れておらず、[DeepFilterNet](ht
 
    ```bash
    chmod +x deep-filter-0.5.6-aarch64-apple-darwin
-   xattr -d com.apple.quarantine deep-filter-0.5.6-aarch64-apple-darwin  # ブラウザで落とした場合、Gatekeeper に止められないように
+   xattr -d com.apple.quarantine deep-filter-0.5.6-aarch64-apple-darwin  # ブラウザで落とした場合に Gatekeeper に止められないように（No such xattr と出たら不要だったということで、問題ありません）
    mv deep-filter-0.5.6-aarch64-apple-darwin ~/.local/bin/deep-filter
    deep-filter --version
    ```

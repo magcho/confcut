@@ -43,12 +43,16 @@ def denoise_settings(c):
         lim = v.get("atten_lim_db", c["denoise_atten_lim_db"])
         if isinstance(lim, bool) or not isinstance(lim, (int, float)) or lim < 0:
             raise SystemExit(f"export.denoise の {sid!r} の atten_lim_db は 0 以上の数値で書いてください: {lim!r}")
+        if lim == 0:
+            continue  # 0 dB はノイズ除去なし。-D で先頭だけ詰まって音が早まるので、かけないのと同じに扱う
         out[sid] = {"atten_lim_db": lim}
     return out
 
 
 def find_deep_filter(p, cmd):
     """deep-filter の実行ファイルの場所。/ を含むならプロジェクトフォルダからのパス、含まないなら PATH から探す"""
+    if not isinstance(cmd, str) or not cmd:
+        raise SystemExit(f"export.deep_filter は deep-filter のコマンド名かパスを文字列で書いてください: {cmd!r}")
     exe = shutil.which(str(p.path(cmd))) if "/" in cmd or cmd.startswith("~") else shutil.which(cmd)
     if not exe:
         raise SystemExit(DEEP_FILTER_HELP.format(cmd=cmd))
@@ -77,7 +81,8 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
     deep_filter = None
     if any(s["id"] in denoise for s in segs if not only or s["id"] in only):
         deep_filter = find_deep_filter(p, c["deep_filter"])
-    # deep-filter は区間の音声をまるごとメモリに読むので、同時に動かすのは2つまでにする（--fix-audio はワーカーが4つ）
+    # deep-filter は区間の音声をまるごとメモリに読み、中間の WAV も大きいので、
+    # 切り出しから deep-filter までを同時に進めるのは2セッションまでにする（--fix-audio はワーカーが4つ）
     deep_filter_slots = threading.Semaphore(2)
 
     def audio_input(start, dur):
@@ -92,10 +97,10 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
         raw = Path(tmpdir) / f"{sid}.wav"
         out_dir = Path(tmpdir) / "denoised"
         print(f'.. {sid} ノイズ除去（DeepFilterNet3, atten_lim_db={denoise[sid]["atten_lim_db"]}）', flush=True)
-        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *audio_input(start, dur), "-map", "0:a:0",
-                        "-ar", "48000", "-c:a", "pcm_s16le", str(raw)], check=True, cwd=p.root)
-        # -D: 処理の遅れ（数十ミリ秒）を詰めて映像と合わせる。-a: 減衰の上限（dB）。100 は上限なし
         with deep_filter_slots:
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *audio_input(start, dur), "-map", "0:a:0",
+                            "-ar", "48000", "-c:a", "pcm_s16le", str(raw)], check=True, cwd=p.root)
+            # -D: 処理の遅れ（数十ミリ秒）を詰めて映像と合わせる。-a: 減衰の上限（dB）。100 は上限なし
             subprocess.run([deep_filter, "-D", "-a", str(denoise[sid]["atten_lim_db"]), "-o", str(out_dir), str(raw)],
                            check=True, cwd=p.root)
         return ["-i", str(out_dir / raw.name)]
@@ -180,7 +185,7 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
                 s = queue.pop(0) if enc == "x264" else queue.pop()
             try:
                 export(s, enc)
-            except subprocess.CalledProcessError as e:
+            except Exception as e:  # 失敗したセッションを記録して止める（スレッドだけ落ちて「完了」と出ないように）
                 errors.append((s["id"], e))
                 print(f'NG [{enc}] {s["id"]}: {e}', flush=True)
 
