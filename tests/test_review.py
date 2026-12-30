@@ -12,7 +12,7 @@ import pytest
 from confcut import review
 
 SEGS = [
-    {"id": "s01", "start": 100.0, "end": 200.0, "autoStart": 99.5, "autoEnd": 201.0},
+    {"id": "s01", "title": "日本語のタイトル", "start": 100.0, "end": 200.0, "autoStart": 99.5, "autoEnd": 201.0},
     {"id": "s02", "start": 300.0, "end": 400.0},
 ]
 
@@ -28,11 +28,9 @@ class ReviewServer:
         self.host, self.port = httpd.server_address[:2]
 
     def request(self, method, path, body=None, headers=None, with_headers=False):
-        """(ステータス, 本文の bytes) を返す（with_headers なら応答ヘッダーも）。body は bytes / str か、JSON にする値"""
-        if body is not None and not isinstance(body, (bytes, str)):
-            body = json.dumps(body, ensure_ascii=False)
-        if isinstance(body, str):
-            body = body.encode()
+        """(ステータス, 本文の bytes) を返す（with_headers なら応答ヘッダーも）。body は bytes ならそのまま送り、それ以外は JSON にして送る"""
+        if body is not None and not isinstance(body, bytes):
+            body = json.dumps(body, ensure_ascii=False).encode()
         conn = http.client.HTTPConnection(self.host, self.port, timeout=5)
         try:
             conn.request(method, path, body=body, headers={"Content-Type": "application/json", **(headers or {})})
@@ -48,11 +46,13 @@ class ReviewServer:
         assert status == 200
         return json.loads(body)
 
-    def save(self, body, version=LATEST):
+    def save(self, body, version=LATEST, headers=None):
         """version に読んだときの版を渡す。None なら If-Match を付けない"""
         if version is LATEST:
             version = self.latest()["version"]
-        return self.request("POST", "/save", body, headers={} if version is None else {"If-Match": f'"{version}"'})
+        if version is not None:
+            headers = {"If-Match": f'"{version}"', **(headers or {})}
+        return self.request("POST", "/save", body, headers)
 
     def saved(self):
         """segments_final.json の中身（なければ None）"""
@@ -92,14 +92,14 @@ def test_save_replaces_previous_save(review_server):
 
 def test_broken_json_is_rejected_and_keeps_previous_save(review_server):
     review_server.save(SEGS)
-    status, _ = review_server.save('[{"id": "s01", "start": 1')
+    status, _ = review_server.save(b'[{"id": "s01", "start": 1')
     assert status == 400
     assert review_server.saved() == SEGS
 
 
 @pytest.mark.parametrize("body", [
     {"id": "s01", "start": 1, "end": 2},  # 配列でない
-    "s01",
+    "s01",  # JSON の文字列
     [{"id": "s01", "start": 1}],  # end がない
     [{"start": 1, "end": 2}],  # id がない
     [{"id": "s01", "start": 1, "end": 2}, "x"],  # 一部だけおかしい
