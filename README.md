@@ -288,6 +288,8 @@ uv run ruff check .    # lint
 
 テストと lint は Linux でも動きます（CI は Linux で回しています）。Linux では文字起こし（mlx-whisper）と OCR（ocrmac）が入らないので、`transcribe` や `segment` などの本番の処理は macOS でしか動きません。
 
+モジュールの役割、テストの書き方、設計方針（採用しなかった案を含む）は [AGENTS.md](AGENTS.md) にまとめています。
+
 ## ライセンス
 
 [MIT](LICENSE)
