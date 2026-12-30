@@ -7,18 +7,27 @@ confcut の版ごとの変更です。新しい版が上に来ます。
 - 各版の日付は、GitHub のリリースのページを見てください
 - 各版の節はそのまま GitHub リリースのノートになるので、リンクは `https://github.com/...` から始まる形で書きます
 
-## [Unreleased]
+## [0.2.1]
+
+前の版の設定のまま使えて、書き出す動画も変わりません。足した機能はどれも、設定に書いたときか、新しいコマンドを打ったときだけ動きます。
 
 ### 追加
 
+- `event.json` の `export.denoise` に書いたセッションだけ、DeepFilterNet3 でノイズを除いてから音量をそろえて書き出せるようにしました（例: `"denoise": {"s03": true, "s07": {"atten_lim_db": 18}}`）。録音レベルが低く、音量をそろえるとサーッというノイズが目立つセッション向けです。標準ではどのセッションにもかけません。外部コマンド `deep-filter` が別に要ります。入れ方は [docs/configuration.md](https://github.com/magcho/confcut/blob/v0.2.1/docs/configuration.md#deep-filter-の入れ方) にあります。設定を変えたら `confcut export --only <id> --fix-audio` で音声だけ作り直せます（#24）。
 - `confcut clean` で、作り直せる中間ファイル（キャッシュ）を、素材とプロジェクトファイルから分けて容量つきで一覧にし、`--yes` で消せるようにしました。書き出した動画（`out/`）は既定では残し、`--include-out` を付けたときだけ消します。消す前に、外部音声とのズレ（`audio.offset` が `"auto"` のとき）を `event.json` に、確認画面で保存していない区間を `segments_final.json` に書き残すので、あとから同じ結果で書き出し直せます（区間を固定したあとは、`confcut segment` をやり直しても書き出しは変わりません。戻すには `segments_final.json` を消します）（[#25](https://github.com/magcho/confcut/issues/25) の一部）。
 - `confcut status` に、素材・プロジェクト・書き出し・キャッシュの区分ごとの容量を出すようにしました（[#25](https://github.com/magcho/confcut/issues/25) の一部）。
 
 ### 修正
 
+- `confcut export` の途中で ffmpeg の失敗以外のエラーが起きると、そのワーカーだけが止まり、最後に「書き出し完了」と出ることがありました。失敗したセッションとして記録して知らせるようにしました（#24）。
 - `confcut status` が、書きかけの `*.part.mp4` も書き出し済みとして数えていました。数えないようにし、書きかけが残っていればそう表示します。
 - `confcut review` で、`segments_final.json` にあるのに `segments.json` で見つからなかったセッションがあれば知らせるようにしました。確認画面で保存すると、そのセッションは `segments_final.json` から消えるためです。
 - `audio/full16k.wav` がないときの `confcut review` が、ファイルがないというエラーではなく、先に `confcut prepare` を実行するよう案内して止まるようにしました。
+
+### 開発まわり
+
+- 本体の依存に下限（`>=`）を付け、依存の脆弱性が見つかったときは Renovate が予定を待たずに `uv.lock` を上げる PR を出すようにしました（#21）。
+- リリースの手順で、タグを `-m` 付き（注釈付き）で作るようにしました。タグに署名する設定でも止まらずに作れます（#26）。
 
 ## [0.2.0]
 

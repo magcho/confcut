@@ -48,11 +48,11 @@
 ## インストール
 
 ```bash
-uv tool install git+https://github.com/magcho/confcut@v0.2.0
+uv tool install git+https://github.com/magcho/confcut@v0.2.1
 confcut --version
 ```
 
-`uv tool install` すると `confcut` コマンドがどこからでも使えます。`@v0.2.0` は入れる版のタグです。版ごとの変更は [CHANGELOG.md](CHANGELOG.md) と [リリースのページ](https://github.com/magcho/confcut/releases) にあります。
+`uv tool install` すると `confcut` コマンドがどこからでも使えます。`@v0.2.1` は入れる版のタグです。版ごとの変更は [CHANGELOG.md](CHANGELOG.md) と [リリースのページ](https://github.com/magcho/confcut/releases) にあります。
 初回の文字起こしでモデル（約1.6GB）がダウンロードされます。
 
 ### 新しい版に上げる
