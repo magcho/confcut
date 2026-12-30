@@ -42,6 +42,7 @@ DEFAULTS = {
         "true_peak": -1.5,
         "highpass": 80,
         "video_filters": {},
+        "audio_filters": {},
     },
 }
 

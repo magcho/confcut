@@ -36,8 +36,11 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
             return p.external_input(start, dur)
         return ["-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(p.video)]
 
-    def audio_filter(start, dur):
+    def audio_filter(start, dur, sid):
         pre = f'highpass=f={c["highpass"]}' if c["highpass"] else "anull"
+        # セッションごとの追加フィルタ（ノイズ除去など）は音量を測る前に入れる
+        if sid in c["audio_filters"]:
+            pre += "," + c["audio_filters"][sid]
         if not c["normalize"]:
             return pre, None
         r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", *audio_input(start, dur), "-vn",
@@ -72,7 +75,7 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
             if s["id"] in vfilters:
                 cmd += ["-vf", vfilters[s["id"]]]
             cmd += vcodec[enc]
-        af, measured = audio_filter(start, dur)
+        af, measured = audio_filter(start, dur, s["id"])
         cmd += ["-af", af, "-c:a", "aac", "-b:a", str(c["audio_bitrate"]), "-movflags", "+faststart", str(tmp)]
         loud = f"  音量 {measured:.1f} → {c['lufs']} LUFS" if measured is not None else ""
         print(f'== [{enc}] {s["id"]} {p.clock(s["start"])} {dur / 60:.1f}分{loud}', flush=True)
