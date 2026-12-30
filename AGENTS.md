@@ -4,8 +4,8 @@ AI エージェントや、新しく開発に加わる人向けのメモです�
 
 ## 前提
 
-- macOS（Apple Silicon）専用です。`ocrmac`（テロップの OCR）は pyobjc に依存していて macOS でしか動かず、`mlx-whisper`（文字起こし）は Apple Silicon の GPU（Metal）向けです。
-- Linux では `uv sync` が pyobjc のビルドで失敗します。そのため CI も macOS で動かしています。
+- 本番の処理は macOS（Apple Silicon）専用です。`ocrmac`（テロップの OCR）は pyobjc に依存していて macOS でしか動かず、`mlx-whisper`（文字起こし）は Apple Silicon の GPU（Metal）向けです。
+- この 2 つは `pyproject.toml` の環境マーカー（`sys_platform == 'darwin'`）で macOS のときだけ入ります。Linux でも `uv sync` は通り、テストと lint は動きますが、`transcribe` や `segment` などの本番の処理は動きません。
 - Python は 3.12（`requires-python = ">=3.12,<3.13"`）。依存は uv で管理し、`uv.lock` をコミットしています。
 - 実行時に `ffmpeg` / `ffprobe` を呼びます（Python の依存ではなく、別に入れる前提）。
 
@@ -17,7 +17,8 @@ uv run pytest -q       # テスト
 uv run ruff check .    # lint
 ```
 
-- CI（`.github/workflows/ci.yml`）は `macos-latest` の 1 ジョブで `uv sync --locked` → `ruff check .` → `pytest -q` を順に動かします。`--locked` なので、`pyproject.toml` の依存を変えたら `uv lock` で `uv.lock` も更新してください。
+- CI はワークフローが 2 つあります。`.github/workflows/ci.yml` は PR と main への push のたびに `ubuntu-latest` で動き、`lint` ジョブ（開発用の依存だけを入れて `ruff check .`）と `test` ジョブ（`uv sync --locked` → `pytest -q`）を並べて回します。`.github/workflows/ci-macos.yml` の `test-macos` ジョブは、macOS で `uv sync --locked` のあと `mlx_whisper` と `ocrmac` が読み込めることを確かめてから `pytest -q` を動かします。こちらが動くのは、`pyproject.toml`・`uv.lock`・このワークフローを変える PR と、main への push、手での実行のときだけです。
+- `--locked` なので、`pyproject.toml` の依存を変えたら `uv lock` で `uv.lock` も更新してください。
 - ruff はバグにつながりやすいルール（`F`, `B`）だけを見ます。整形（formatter）は強制していないので、関係ない行の整形し直しはしないでください。`B905`（`zip()` の `strict=`）は、長さが違うときに短い方に合わせる前提の箇所があるので外しています。
 - 1 行は 130 文字まで（`line-length = 130`）。
 
@@ -35,7 +36,7 @@ uv run ruff check .    # lint
 | `segment` | `segment.py` | テロップ OCR とタイムテーブルの照合で区間を推定 | `segments.json`, `ocr_cache.json` |
 | `transcribe` | `transcribe.py` | 文字起こし（確認画面の補助。区間の検出には使わない） | `transcript/chunk_*.json` |
 | `analyze` | `cli.py` | prepare → layout → segment → transcribe をまとめて実行 | — |
-| `review` | `review.py`, `review_template.html` | 確認画面を作り、ローカルサーバーで配信。調整は `POST /save` で保存 | `review/`, `segments_final.json` |
+| `review` | `review.py`, `review_template.html` | 確認画面を作り、ローカルサーバーで配信。開いたときに `GET /segments` で今の内容と版を読み、調整は版（`If-Match`）を付けて `POST /save` で保存。版が違えば上書きせずに断る | `review/`, `segments_final.json` |
 | `export` | `export.py` | セッションごとの動画を書き出す | `out/*.mp4` |
 
 - 設定は `event.json` を `project.DEFAULTS` に `deep_merge` したものです。新しい設定項目は `DEFAULTS` に既定値を足し、`docs/configuration.md` の表にも書いてください。
@@ -57,8 +58,8 @@ uv run ruff check .    # lint
 - テストは ffmpeg や OCR を実際には動かしません。`subprocess.run` を差しかえて、組み立てたコマンドを確かめます（例: `tests/test_export.py` の `ffmpeg_calls` は `monkeypatch.setattr(export.subprocess, "run", ...)`）。`project.run()` も呼ばれた時点で `subprocess.run` を参照するので、同じ差しかえが効きます。
 - 区間検出は、OCR を通さずに `segment.match()` / `segment.norm()` / `segment.otsu()` を直接呼ぶか、合成した `layout.json` で `segment.talk_runs()` を確かめます（`tests/test_segment.py`）。
 - `Project` の `cached_property`（`video_info`, `audio_lengths`, `audio_offset` など）は、`project.__dict__["video_info"] = {...}` のように値を入れて ffprobe を避けます。
-- `tests/conftest.py` の `make_project()` と `project` fixture は、`examples/sample` の `event.json` / `timetable.json` を使ってプロジェクトを作ります。このサンプルには外部音声（`audio.files`）が 3 つ書かれているので、テストのプロジェクトも外部音声ありになります。録画の音声を使う経路を試すなら `project.audio_files = []` で空にしてください（`tests/test_export.py` の例）。逆に `tests/test_project.py` の `TestExternalInput` はこの 3 ファイルがある前提です。
-- `review.py` のサーバー（`/save`）にはまだテストがありません。
+- `tests/conftest.py` の `make_project()` と `project` fixture は、`examples/sample` の `event.json` / `timetable.json` を使ってプロジェクトを作ります。サンプルに書かれた外部音声（`audio.files`）は既定で空にするので、テストのプロジェクトは録画の音声を使います。外部音声が要るテストだけ `make_project(..., audio_files=[...])` で渡してください（例: `tests/test_project.py` の `TestExternalInput`）。サンプルをそのまま写したものが要るときは `sample_dir` fixture を使います。
+- `review.py` のサーバーは、`tests/test_review.py` の `review_server` fixture で `review.ReviewHTTPServer` と `make_handler()` を空いているポートに実際に立て、HTTP で確かめます。
 
 ## 設計方針と、採用しなかった案
 
@@ -70,7 +71,3 @@ uv run ruff check .    # lint
 - **確認画面のクリップは元動画のフレーム境界から切る。** 整数秒から切ると、29.97fps などでクリップのフレームが元動画とフレーム未満ずれるためです（`review.build()` の中の `make_clip`）。
 - **キーフレーム時刻は ffprobe の出力の最初の列だけ読む。** side data の付いたフレームは `0.000000,` のように区切りが付くためです（`layout.py`）。
 - **サンプル・テスト・宣伝動画には架空のイベントだけを使う。** 公開リポジトリなので、実在のイベント名・人物・団体、実際の録画の情報は入れません（`examples/sample`、`docs/promo` も架空のデータです）。
-
-## 知られている課題
-
-- `review` の `/save` は、送られてきた全セッション分で `segments_final.json` を上書きします。古いタブや再読み込みしたタブから保存すると、ほかで直した調整（`review` を動かしたまま手で編集した内容も）が消えます（#8）。

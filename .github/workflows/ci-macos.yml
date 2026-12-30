@@ -1,0 +1,35 @@
+name: CI (macOS)
+
+# 実際に動かす環境（macOS / Apple Silicon）で、依存が入ることとテストが通ることを確かめる。
+# 依存やこのワークフローが変わる PR（Renovate の更新を含む）と main への push、手での実行のときだけ動かす
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - pyproject.toml
+      - uv.lock
+      - .github/workflows/ci-macos.yml
+  # コードだけを変えたときも、必要なら手で macOS での確認を回せるようにする
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # PR は PR 番号ごと、main への push はコミットごとに分ける（main の実行が待ち行列で消されないように）
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      # mac 専用の依存が実際に入って読み込めることも確かめる
+      - run: uv run python -c "import mlx_whisper, ocrmac"
+      - run: uv run pytest -q
