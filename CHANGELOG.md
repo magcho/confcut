@@ -11,12 +11,13 @@ confcut の版ごとの変更です。新しい版が上に来ます。
 
 ### 追加
 
-- `confcut clean` で、作り直せる中間ファイル（キャッシュ）を、素材とプロジェクトファイルから分けて容量つきで一覧にし、`--yes` で消せるようにしました。書き出した動画（`out/`）は既定では残し、`--include-out` を付けたときだけ消します。消す前に、外部音声とのズレ（`audio.offset` が `"auto"` のとき）を `event.json` に、確認画面で保存していない区間を `segments_final.json` に書き残すので、あとから同じ結果で書き出し直せます（[#25](https://github.com/magcho/confcut/issues/25) の一部）。
+- `confcut clean` で、作り直せる中間ファイル（キャッシュ）を、素材とプロジェクトファイルから分けて容量つきで一覧にし、`--yes` で消せるようにしました。書き出した動画（`out/`）は既定では残し、`--include-out` を付けたときだけ消します。消す前に、外部音声とのズレ（`audio.offset` が `"auto"` のとき）を `event.json` に、確認画面で保存していない区間を `segments_final.json` に書き残すので、あとから同じ結果で書き出し直せます（区間を固定したあとは、`confcut segment` をやり直しても書き出しは変わりません。戻すには `segments_final.json` を消します）（[#25](https://github.com/magcho/confcut/issues/25) の一部）。
 - `confcut status` に、素材・プロジェクト・書き出し・キャッシュの区分ごとの容量を出すようにしました（[#25](https://github.com/magcho/confcut/issues/25) の一部）。
 
 ### 修正
 
 - `confcut status` が、書きかけの `*.part.mp4` も書き出し済みとして数えていました。数えないようにし、書きかけが残っていればそう表示します。
+- `confcut review` で、`segments_final.json` にあるのに `segments.json` で見つからなかったセッションがあれば知らせるようにしました。確認画面で保存すると、そのセッションは `segments_final.json` から消えるためです。
 - `audio/full16k.wav` がないときの `confcut review` が、ファイルがないというエラーではなく、先に `confcut prepare` を実行するよう案内して止まるようにしました。
 
 ## [0.2.0]

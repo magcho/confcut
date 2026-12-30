@@ -53,7 +53,7 @@ uv run ruff check .    # lint
 - 次のものは、一時ファイル（`.part.*`）に書いてから置きかえます: `prepare` の 16kHz WAV、`export` の動画、`review` の `/save`、`clean` が固定のために書く `event.json` と `segments_final.json`。途中で止めても壊れたファイルが残らないようにするためです。ほかの出力（`rms_1s.json`, `layout.json`, `segments.json`、確認画面のクリップなど）は直接書いています。
 - 再実行したときの動きは段階ごとに違います。`prepare`（WAV・音量・ズレ）、`transcribe`（チャンク）、`export`（書き出し済み動画）は作成済みを飛ばし、`segment` は OCR キャッシュ（`ocr_cache.json`）を使い回します。`review` は `review/clips/` のクリップを使い回し、`index.html` は毎回作り直します。`layout.json` と `segments.json` は毎回作り直し、`confcut sync` は呼ぶたびにズレを測り直します。`--force` があるのは `init` / `prepare` / `export` だけです（`segment` や `transcribe` に付けると引数のエラーになります）。
 - `segment` を作り直しても `segments_final.json`（確認画面で調整した区間）は残り、`export` はそちらを優先します（`Project.load_segments()`）。区間を作り直したのに書き出しに反映されないときは、ここを確認してください。
-- 新しい中間ファイルを足したら、`clean.CACHE_PATTERNS` にも足してください。パターンに当たらないファイルは「その他」として `clean` で消されません（消してよいものだけを書き並べる形にして、LUT など利用者のファイルを消さないため）。素材とプロジェクトファイルは、パターンに当たっても消しません。
+- 新しい中間ファイルを足したら、`clean.CACHE_PATTERNS` にも足してください（フォルダとファイル名のパターンの組で、フォルダは完全一致）。パターンに当たらないファイルは「その他」として `clean` で消されません（消してよいものだけを書き並べる形にして、LUT など利用者のファイルを消さないため）。素材とプロジェクトファイルは、パターンに当たっても消しません。
 - `mlx_whisper`（`transcribe.py`）と `ocrmac`（`segment.ocr()`）は、モジュールの先頭ではなく関数の中で読み込んでいます。
 - 利用者向けのメッセージ、コメント、ドキュメント、コミットメッセージは日本語で書きます。squash マージでは PR の題がそのままコミットの題になるので、PR の題と本文も日本語にしてください。Renovate が自動で作る依存更新のコミットと PR は英語のままです。
 

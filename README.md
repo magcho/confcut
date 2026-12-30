@@ -275,7 +275,7 @@ confcut export --audio-source video  # 外部音声があっても録画の音�
 `x264` と `vt`（VideoToolbox）を同時に動かすのが最速です（M2 で約12倍速）。VideoToolbox はエンコーダが1基なので `vt` を2つ並べても速くなりません。詳しくは [docs/how-it-works.md](docs/how-it-works.md#書き出し)。
 
 ### 途中で止めた
-すべてのコマンドは再実行すると続きから進みます。作り直したいときは該当ファイル（`layout.json`、`ocr_cache.json`、`transcript/` など）を消すか、`--force` を使ってください。途中で止めたときの書きかけ（`*.part.*`）は `confcut clean --yes` で消せます。
+すべてのコマンドは再実行すると続きから進みます。作り直したいときは該当ファイル（`layout.json`、`ocr_cache.json`、`transcript/` など）を消すか、`--force` を使ってください。
 
 ## 作業が終わったプロジェクトを小さくする（clean）
 
@@ -292,7 +292,10 @@ confcut clean --yes --include-out   # 書き出した動画（out/）も消す
 - LUT など、confcut が作っていないファイルも触りません（一覧には「その他」として出ます）。
 - 消す前に、作り直すと変わることがある自動の値をプロジェクトに書き残します（固定）。
   - 外部音声とのズレ: `audio.offset` が `"auto"` なら、`audio/sync.json` で測った値を `event.json` の `audio.offset` に書きます。書きかえるのはその値だけで、ほかの行はそのままです。測り直したくなったら `"auto"` に戻して `confcut sync` を実行してください。
-  - 区間: 確認画面で一度も保存していない（`segments_final.json` がない）なら、`segments.json` の区間をそのまま `segments_final.json` として残します。
+  - 区間: 確認画面で一度も保存していない（`segments_final.json` がない）なら、`segments.json` の区間をそのまま `segments_final.json` として残します。これからは `segments_final.json` が書き出しに使われるので、`confcut segment` をやり直しても書き出しは変わりません。自動検出の区間に戻したいときは、`segments_final.json` を消してください。
+- `event.json` を整形し直さないと書けない形のとき（`audio` がないなど）は、一覧にそう出ます。
+- `audio/sync.json` が壊れていてズレを固定できないときは、何も消さずに止まります。
+- 書き出しや確認画面を動かしているあいだは実行しないでください。書きかけのファイルや確認画面のクリップも消します。
 
 消したあとでも、`confcut export` で同じ区間・同じズレのまま書き出し直せます。確認画面で切り位置を直したくなったら、`confcut analyze`（または `prepare` → `layout` → `segment`）を実行してから `confcut review` を開いてください。
 
@@ -306,14 +309,15 @@ confcut clean --yes --include-out   # 書き出した動画（out/）も消す
 | `timetable.json` | タイムテーブル | プロジェクト |
 | `segments_final.json` | 確認画面で調整した区間 | プロジェクト |
 | `calibrate/` | 位置合わせ用の画像 | キャッシュ |
-| `audio/` | 解析用 16kHz 音声、1秒ごとの音量、外部音声のズレ（`sync.json`） | キャッシュ |
+| `audio/` | 解析用 16kHz 音声、1秒ごとの音量、外部音声のズレ（`sync.json`） | キャッシュ（外部音声をここに置いていても、素材なので消さない） |
 | `layout.json` | キーフレームごとの登壇レイアウト判定 | キャッシュ |
 | `ocr_cache.json` | テロップ OCR の結果（再解析を速くする） | キャッシュ |
 | `transcript/` | 文字起こし（30分ごと） | キャッシュ |
 | `segments.json` | 自動検出した区間 | キャッシュ |
 | `review/` | 確認画面とプレビュー動画 | キャッシュ |
 | `out/` | 書き出した動画 | 書き出し（既定では消さない） |
-| `*.part.*` | 途中で止めたときの書きかけ | キャッシュ |
+| `audio/full16k.part.wav`、`out/*.part.mp4` など | 途中で止めたときの書きかけ | キャッシュ |
+| 上のどれでもないファイル（LUT など） | 自分で置いたファイル | その他（消さない） |
 
 ## 開発
 

@@ -1,4 +1,5 @@
 import json
+import os
 
 import pytest
 
@@ -99,22 +100,44 @@ def test_pins_audio_offset_without_touching_the_rest(full):
 
 def test_set_audio_offset_reformats_only_when_it_cannot_edit_in_place(tmp_path):
     f = tmp_path / "event.json"
-    f.write_text('{"audio": {"files": ["a.wav"]},\n "x": {"offset": "auto"}}')  # audio.offset がなく、別の offset はある
+    # audio.offset がなく、別の場所に "offset": "auto" がある。ほかの行は崩さずに足す
+    f.write_text('{"x": {"offset": "auto"},\n "crop": [1, 2, 3, 4],\n "audio": {"files": ["a.wav"]}}')
+    assert clean.set_audio_offset(f, 0.5) is False
+    assert f.read_text() == '{"x": {"offset": "auto"},\n "crop": [1, 2, 3, 4],\n "audio": {"offset": 0.5, "files": ["a.wav"]}}'
+
+    f.write_text('{"audio": {}}')
+    assert clean.set_audio_offset(f, 0.5) is False
+    assert json.loads(f.read_text()) == {"audio": {"offset": 0.5}}
+
+    f.write_text('{"crop": [1, 2]}')  # audio がないときだけ整形し直す
     assert clean.set_audio_offset(f, 0.5) is True
-    data = json.loads(f.read_text())
-    assert data["audio"] == {"files": ["a.wav"], "offset": 0.5} and data["x"] == {"offset": "auto"}
+    assert json.loads(f.read_text()) == {"crop": [1, 2], "audio": {"offset": 0.5}}
 
     f.write_text('{\n    "audio": {"files": ["a.wav"],   "offset":"auto"}\n}\n')
     assert clean.set_audio_offset(f, 0.25) is False
     assert f.read_text() == '{\n    "audio": {"files": ["a.wav"],   "offset":0.25}\n}\n'
+
+    f.write_bytes(b'{\r\n  "audio": {"offset": "auto"}\r\n}\r\n')  # 改行が CRLF でもそのまま
+    clean.set_audio_offset(f, 0.25)
+    assert f.read_bytes() == b'{\r\n  "audio": {"offset": 0.25}\r\n}\r\n'
+
+
+def test_set_audio_offset_writes_through_symlink(tmp_path):
+    real = tmp_path / "real.json"
+    real.write_text('{"audio": {"offset": "auto"}}')
+    link = tmp_path / "event.json"
+    link.symlink_to(real)
+    clean.set_audio_offset(link, 1.0)
+    assert link.is_symlink() and json.loads(real.read_text())["audio"]["offset"] == 1.0
 
 
 def test_pinned_segments_look_like_a_review_save(full):
     cli.main(["-C", str(full), "clean", "--yes"])
     final = json.loads((full / "segments_final.json").read_text())
     assert [s["id"] for s in final] == ["s01", "s02"]
+    # autoStart / autoEnd は入れない（入れると、segment をやり直したときに確認画面が新しい自動の値に差しかえる）
     assert final[0] == {"id": "s01", "title": "セッション1", "speaker": "A", "start": 600.0, "end": 2400.0,
-                        "start_clock": "09:40:00", "end_clock": "10:10:00", "autoStart": 600.0, "autoEnd": 2400.0}
+                        "start_clock": "09:40:00", "end_clock": "10:10:00"}
     segs, src = Project(full).load_segments()
     assert src.name == "segments_final.json" and len(segs) == 2
 
@@ -125,7 +148,7 @@ def test_existing_final_and_fixed_offset_are_left_alone(full):
     ev["audio"]["offset"] = 0.1
     (full / "event.json").write_text(json.dumps(ev))
     before = (full / "event.json").read_text(), (full / "segments_final.json").read_text()
-    assert clean.pins(Project(full)) == []
+    assert clean.pins(Project(full)) == ([], [])
     cli.main(["-C", str(full), "clean", "--yes"])
     assert ((full / "event.json").read_text(), (full / "segments_final.json").read_text()) == before
 
@@ -167,3 +190,89 @@ def test_human():
     assert clean.human(999) == "999 B"
     assert clean.human(115_000_000) == "115.0 MB"
     assert clean.human(3_600_000_000) == "3.6 GB"
+
+
+def test_only_files_confcut_makes_are_cache(full):
+    # .part や .mp4 でも、confcut が作らない場所にあるものは消さない
+    for rel in ["raw/cam2.part.1.mov", "out/delivered/final_edit.mp4", "review/clips/sub/x.mp4", "notes.part.txt",
+                "transcript/memo.json", "calibrate/memo.png"]:
+        touch(full, rel)
+    inv = clean.inventory(Project(full), include_out=True)
+    other = {x[0] for x in inv["other"]}
+    assert {"raw/cam2.part.1.mov", "out/delivered/final_edit.mp4", "notes.part.txt",
+            "transcript/memo.json", "calibrate/memo.png"} <= other
+    cli.main(["-C", str(full), "clean", "--yes", "--include-out"])
+    assert (full / "raw" / "cam2.part.1.mov").exists() and (full / "out" / "delivered" / "final_edit.mp4").exists()
+    assert (full / "transcript" / "memo.json").exists()
+
+
+def test_finder_files_in_cache_folders_go_with_them(full):
+    touch(full, "review/.DS_Store")
+    touch(full, "calibrate/._0920.jpg")
+    touch(full, ".DS_Store")  # プロジェクト直下は confcut のフォルダではないので触らない
+    cli.main(["-C", str(full), "clean", "--yes"])
+    assert not (full / "review").exists() and not (full / "calibrate").exists()
+    assert (full / ".DS_Store").exists()
+
+
+def test_broken_sync_json_stops_before_deleting(full, capsys):
+    (full / "audio" / "sync.json").write_text("{")
+    before = files(full)
+    cli.main(["-C", str(full), "clean"])
+    assert "ズレの値を読めません" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="何も消していません"):
+        cli.main(["-C", str(full), "clean", "--yes"])
+    assert files(full) == before
+
+
+def test_recording_inside_out_survives_include_out(tmp_path):
+    root = tmp_path / "proj"
+    make_project(root)
+    touch(root, "out/rec.mp4")
+    touch(root, "out/s01_x.mp4")
+    ev = json.loads((root / "event.json").read_text())
+    ev["video"] = "out/rec.mp4"
+    (root / "event.json").write_text(json.dumps(ev))
+    cli.main(["-C", str(root), "clean", "--yes", "--include-out"])
+    assert files(root) == ["event.json", "out/rec.mp4", "timetable.json"]
+
+
+def test_material_symlinked_into_project_and_hardlinks_survive(tmp_path):
+    root = tmp_path / "proj"
+    make_project(root)
+    raw = touch(tmp_path, "raw/rec.mp4")
+    touch(root, "out/s01_x.mp4")
+    (root / "out" / "link.mp4").symlink_to(raw)
+    ev = json.loads((root / "event.json").read_text())
+    ev["video"] = str(raw)
+    ev["audio"] = {"files": ["audio/rec.wav"], "offset": 0.0}
+    touch(root, "audio/rec.wav")
+    os.link(root / "audio" / "rec.wav", root / "audio" / "full16k.wav")  # 素材と同じ中身（ハードリンク）
+    (root / "event.json").write_text(json.dumps(ev))
+    cli.main(["-C", str(root), "clean", "--yes", "--include-out"])
+    assert raw.exists() and (root / "out" / "link.mp4").is_symlink()
+    assert (root / "audio" / "full16k.wav").exists() and (root / "audio" / "rec.wav").exists()
+
+
+def test_timetable_outside_project_is_listed_as_project(tmp_path, capsys):
+    root = tmp_path / "proj"
+    make_project(root)
+    tt = tmp_path / "shared" / "timetable.json"
+    tt.parent.mkdir()
+    tt.write_text((root / "timetable.json").read_text())
+    ev = json.loads((root / "event.json").read_text())
+    ev["timetable"] = str(tt)
+    (root / "event.json").write_text(json.dumps(ev))
+    inv = clean.inventory(Project(root))
+    assert str(tt) in [x[0] for x in inv["project"]]
+    assert "timetable.json" in [x[0] for x in inv["other"]]  # 使っていない方は、その他として残す
+
+
+def test_review_accepts_pinned_final(full):
+    """固定した segments_final.json を、確認画面は保存済みとして読む（自動の値に差しかえられない）"""
+    from confcut import review
+
+    cli.main(["-C", str(full), "clean", "--yes"])
+    final = json.loads((full / "segments_final.json").read_text())
+    assert review.check_segments(final) == final
+    assert all("autoStart" not in s for s in final)

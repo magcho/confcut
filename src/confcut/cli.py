@@ -104,7 +104,9 @@ def cmd_status(p):
     print(f"    {human(total(inv['project'])):>9}  プロジェクト: event.json、タイムテーブル、segments_final.json")
     print(f"    {human(total(inv['output'])):>9}  書き出し: out/ の動画 {len(inv['output'])} ファイル")
     print(f"    {human(total(inv['cache'])):>9}  キャッシュ: 作り直せる中間ファイル（`confcut clean` で一覧、`--yes` で消せます）")
-    parts = [shown for shown, _, _, _ in inv["cache"] if ".part." in Path(shown).name]
+    if inv["other"]:
+        print(f"    {human(total(inv['other'])):>9}  その他: confcut が作っていないファイル {len(inv['other'])} 個")
+    parts = [shown for shown, _, _, _ in inv["cache"] if ".part." in shown.rsplit("/", 1)[-1]]
     if parts:
         print(f"  書きかけのファイルが {len(parts)} 個あります（途中で止めた書き出しなど）: {', '.join(parts[:3])}"
               + (" …" if len(parts) > 3 else ""))
