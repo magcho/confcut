@@ -284,6 +284,8 @@ uv run pytest          # テスト（ffmpeg や OCR を使わない部分）
 uv run ruff check .    # lint
 ```
 
+モジュールの役割、テストの書き方、設計方針（採用しなかった案を含む）は [AGENTS.md](AGENTS.md) にまとめています。
+
 ## ライセンス
 
 [MIT](LICENSE)
