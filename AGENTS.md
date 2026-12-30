@@ -47,7 +47,7 @@ uv run ruff check .    # lint
 ## 実装の決まりごと
 
 - 外部コマンドは `project.run()`（`subprocess.run(..., check=True)` の薄い包み）か `subprocess.run` で呼びます。例外は `layout.py` のフレーム読み出しで、ここだけ `subprocess.Popen` を使っています。
-- 次の 3 つは、一時ファイル（`.part.*`）に書いてから置きかえます: `prepare` の 16kHz WAV、`export` の動画、`review` の `/save`。途中で止めても壊れたファイルが残らないようにするためです。ほかの出力（`rms_1s.json`, `layout.json`, `segments.json`、確認画面のクリップなど）は直接書いています。
+- 次の 3 つは、一時ファイル（`.part.*`）に書いてから置きかえます: `prepare` の 16kHz WAV、`export` の動画、`review` の `/save`。途中で止めても壊れたファイルが残らないようにするためです。`export.denoise` の中間の WAV は `tempfile.TemporaryDirectory`（`confcut-denoise-*`）に置き、そのセッションの書き出しが終われば失敗しても消します。ほかの出力（`rms_1s.json`, `layout.json`, `segments.json`、確認画面のクリップなど）は直接書いています。
 - 再実行したときの動きは段階ごとに違います。`prepare`（WAV・音量・ズレ）、`transcribe`（チャンク）、`export`（書き出し済み動画）は作成済みを飛ばし、`segment` は OCR キャッシュ（`ocr_cache.json`）を使い回します。`review` は `review/clips/` のクリップを使い回し、`index.html` は毎回作り直します。`layout.json` と `segments.json` は毎回作り直し、`confcut sync` は呼ぶたびにズレを測り直します。`--force` があるのは `init` / `prepare` / `export` だけです（`segment` や `transcribe` に付けると引数のエラーになります）。
 - `segment` を作り直しても `segments_final.json`（確認画面で調整した区間）は残り、`export` はそちらを優先します（`Project.load_segments()`）。区間を作り直したのに書き出しに反映されないときは、ここを確認してください。
 - `mlx_whisper`（`transcribe.py`）と `ocrmac`（`segment.ocr()`）は、モジュールの先頭ではなく関数の中で読み込んでいます。

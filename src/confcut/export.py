@@ -22,11 +22,13 @@ DEEP_FILTER_HELP = """DeepFilterNet のコマンド deep-filter が見つかり�
   https://github.com/Rikorose/DeepFilterNet/releases から Mac 用のバイナリ
   （例: deep-filter-0.5.6-aarch64-apple-darwin）を落として実行できるようにし、
   PATH の通った場所に deep-filter という名前で置くか、event.json の export.deep_filter にそのパスを書いてください。
-  詳しくは docs/configuration.md の「denoise」を見てください。"""
+  詳しくは docs/configuration.md の「deep-filter の入れ方」を見てください。"""
 
 
 def denoise_settings(c):
     """export.denoise を {id: {"atten_lim_db": ...}} に直す。true は既定のまま"""
+    if not isinstance(c["denoise"], dict):
+        raise SystemExit(f'export.denoise はセッション id ごとの指定（例: {{"s03": true}}）で書いてください: {c["denoise"]!r}')
     out = {}
     for sid, v in c["denoise"].items():
         if v is False or v is None:
@@ -46,13 +48,11 @@ def denoise_settings(c):
 
 
 def find_deep_filter(p, cmd):
-    """deep-filter の実行ファイルの場所。/ を含むならプロジェクトフォルダからの相対パスとしても探す"""
-    exe = shutil.which(cmd)
-    if not exe and ("/" in cmd or cmd.startswith("~")):
-        exe = shutil.which(str(p.path(cmd)))
+    """deep-filter の実行ファイルの場所。/ を含むならプロジェクトフォルダからのパス、含まないなら PATH から探す"""
+    exe = shutil.which(str(p.path(cmd))) if "/" in cmd or cmd.startswith("~") else shutil.which(cmd)
     if not exe:
         raise SystemExit(DEEP_FILTER_HELP.format(cmd=cmd))
-    return exe
+    return str(Path(exe).resolve())
 
 
 def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=None):
@@ -77,6 +77,8 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
     deep_filter = None
     if any(s["id"] in denoise for s in segs if not only or s["id"] in only):
         deep_filter = find_deep_filter(p, c["deep_filter"])
+    # deep-filter は区間の音声をまるごとメモリに読むので、同時に動かすのは2つまでにする（--fix-audio はワーカーが4つ）
+    deep_filter_slots = threading.Semaphore(2)
 
     def audio_input(start, dur):
         if source == "external":
@@ -85,15 +87,17 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
 
     def denoised_input(start, dur, sid, tmpdir):
         """区間の音声を切り出して DeepFilterNet3 をかけ、その WAV を読む ffmpeg 入力引数を返す。
-        ゲインやハイパスより前の、元の音にかける。DeepFilterNet3 は 48kHz で処理するので 48kHz で切り出す。"""
+        ゲインやハイパスより前の、元の音にかける。DeepFilterNet3 は 48kHz で処理するので 48kHz で切り出す。
+        deep-filter の出力は 16bit の WAV なので、切り出しも 16bit にして一時ファイルを小さくする。"""
         raw = Path(tmpdir) / f"{sid}.wav"
         out_dir = Path(tmpdir) / "denoised"
         print(f'.. {sid} ノイズ除去（DeepFilterNet3, atten_lim_db={denoise[sid]["atten_lim_db"]}）', flush=True)
-        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *audio_input(start, dur), "-vn",
-                        "-ar", "48000", "-c:a", "pcm_f32le", str(raw)], check=True, cwd=p.root)
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *audio_input(start, dur), "-map", "0:a:0",
+                        "-ar", "48000", "-c:a", "pcm_s16le", str(raw)], check=True, cwd=p.root)
         # -D: 処理の遅れ（数十ミリ秒）を詰めて映像と合わせる。-a: 減衰の上限（dB）。100 は上限なし
-        subprocess.run([deep_filter, "-D", "-a", str(denoise[sid]["atten_lim_db"]), "-o", str(out_dir), str(raw)],
-                       check=True, cwd=p.root)
+        with deep_filter_slots:
+            subprocess.run([deep_filter, "-D", "-a", str(denoise[sid]["atten_lim_db"]), "-o", str(out_dir), str(raw)],
+                           check=True, cwd=p.root)
         return ["-i", str(out_dir / raw.name)]
 
     def audio_filter(ain, dur, sid):

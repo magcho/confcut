@@ -122,6 +122,7 @@ def test_denoise_runs_before_highpass_and_gain(project, ffmpeg_calls, deep_filte
     assert extract[extract.index("-ss") + 1] == "100.000" and extract[extract.index("-t") + 1] == "100.000"
     assert "-af" not in extract
     assert extract[extract.index("-ar") + 1] == "48000"
+    assert extract[extract.index("-map") + 1] == "0:a:0"
 
     # 既定は -a 100（減衰の上限なし）、-D で遅れを詰める
     assert df[1:5] == ["-D", "-a", "100", "-o"]
@@ -207,10 +208,35 @@ def test_denoise_not_needed_does_not_look_for_deep_filter(project, ffmpeg_calls,
 
 def test_deep_filter_path_relative_to_project(project, ffmpeg_calls, monkeypatch):
     found = str(project.root / "bin" / "deep-filter")
-    monkeypatch.setattr(export.shutil, "which", lambda cmd: cmd if cmd == found else None)
+    # 今いるフォルダに同じ相対パスがあっても、プロジェクトフォルダのほうを使う（実行はプロジェクトフォルダで行う）
+    monkeypatch.setattr(export.shutil, "which", lambda cmd: cmd if cmd in (found, "bin/deep-filter") else None)
     project.cfg["export"] |= {"denoise": {"s01": True}, "deep_filter": "bin/deep-filter"}
     export.main(project, only=["s01"], workers=["x264"])
     assert ffmpeg_calls[1][0] == found
+
+
+def test_denoise_cleans_up_when_deep_filter_fails(project, ffmpeg_calls, deep_filter, monkeypatch):
+    project.cfg["export"]["denoise"] = {"s01": True}
+    run = export.subprocess.run
+    dirs = []
+
+    def failing_run(cmd, **kw):
+        if cmd[0] == DEEP_FILTER:
+            dirs.append(Path(cmd[-1]).parent)
+            raise subprocess.CalledProcessError(1, cmd)
+        return run(cmd, **kw)
+
+    monkeypatch.setattr(export.subprocess, "run", failing_run)
+    with pytest.raises(SystemExit, match="s01"):
+        export.main(project, only=["s01"], workers=["x264"])
+    assert dirs and not dirs[0].exists()
+    assert not list(project.out_dir.glob("*.mp4"))
+
+
+def test_denoise_must_be_a_dict(project, ffmpeg_calls):
+    project.cfg["export"]["denoise"] = ["s01"]
+    with pytest.raises(SystemExit, match="セッション id ごと"):
+        export.main(project, workers=["x264"])
 
 
 @pytest.mark.parametrize("value, message", [
