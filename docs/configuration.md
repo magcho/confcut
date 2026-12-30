@@ -29,7 +29,7 @@
 | キー | 既定 | 説明 |
 |---|---|---|
 | `files` | `[]` | 音声ファイル。分割されている場合は**録音順**に並べる。つなげて1本として扱う |
-| `offset` | `"auto"` | 録画とのズレ（秒）。`"auto"` なら `confcut prepare` / `confcut sync` で測った値（`audio/sync.json`）を使う。数値を書けばそれを使う |
+| `offset` | `"auto"` | 録画とのズレ（秒）。`"auto"` なら `confcut prepare` / `confcut sync` で測った値（`audio/sync.json`）を使う。数値を書けばそれを使う。`confcut clean --yes` は、消す前に測った値をここに書く |
 
 ズレは「録画の t 秒 = 外部音声の t + offset 秒」の意味です。録画内の5か所で相互相関を取り、その中央値を使います。
 

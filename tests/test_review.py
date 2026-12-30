@@ -296,3 +296,9 @@ def test_save_keeps_file_permissions(review_server):
     f.chmod(0o640)
     review_server.save(SEGS[:1])
     assert f.stat().st_mode & 0o777 == 0o640
+
+
+def test_build_without_wav_says_to_prepare(project):
+    (project.segments_json).write_text("[]")
+    with pytest.raises(SystemExit, match="confcut prepare"):
+        review.build(project)
