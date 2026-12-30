@@ -67,3 +67,19 @@ def test_audio_filter_applies_with_fix_audio(project, ffmpeg_calls):
     _, output = audio_filters(ffmpeg_calls)
     assert len(output) == 1 and DENOISE in output[0]
     assert ffmpeg_calls[-1][ffmpeg_calls[-1].index("-c:v") + 1] == "copy"
+
+
+def cut_range(cmd):
+    """書き出しコマンドの (-ss, -t)"""
+    return cmd[cmd.index("-ss") + 1], cmd[cmd.index("-t") + 1]
+
+
+def test_default_pad_cuts_exactly_at_segment(project, ffmpeg_calls):
+    export.main(project, only=["s01"], workers=["x264"])
+    assert cut_range(ffmpeg_calls[-1]) == ("100.000", "100.000")
+
+
+def test_pad_extends_both_ends(project, ffmpeg_calls):
+    project.cfg["export"]["pad"] = 2.0
+    export.main(project, only=["s01"], workers=["x264"])
+    assert cut_range(ffmpeg_calls[-1]) == ("98.000", "104.000")
