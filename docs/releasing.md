@@ -22,9 +22,11 @@ confcut は、タグ（`vX.Y.Z`）と GitHub リリースで版を区切って�
 
    ```bash
    git fetch origin
-   git tag vX.Y.Z origin/main
+   git tag -m "vX.Y.Z" vX.Y.Z origin/main
    git push origin vX.Y.Z
    ```
+
+   - `-m` を付けて、メッセージ付き（注釈付き）のタグにします。git の設定でタグに署名する（`tag.gpgsign = true`）ようにしていると、`-m` がないとメッセージを書くエディタが開くか、`fatal: no tag message?` で止まります。署名の設定があれば、このコマンドで署名付きのタグになります。リリースのワークフローは、どちらの形のタグでも動きます（v0.2.0 は署名付きのタグで作りました）
 
 4. タグの push で `.github/workflows/release.yml` が動き、`CHANGELOG.md` のその版の節をノートにした GitHub リリースができる
    - マージしてからタグを push するまでのあいだは、README に書いたタグがまだありません。間を空けずに push してください
