@@ -34,6 +34,8 @@ PEAK_HZ = 100  # 波形は10msごとの最大振幅
 
 def build(p):
     segs, _ = p.load_segments(prefer_final=False)
+    if not p.wav16k.exists():  # confcut clean で消したあとなど
+        raise SystemExit(f"{p.wav16k.relative_to(p.root)} がありません。先に `confcut prepare` を実行してください。")
     final = {s["id"]: s for s in json.loads(p.final_json.read_text())} if p.final_json.exists() else None
     win = int(p.cfg["review"]["window_sec"])
     clips = p.review_dir / "clips"

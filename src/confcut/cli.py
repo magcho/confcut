@@ -79,7 +79,7 @@ def _relpath(f, root):
 
 def cmd_status(p):
     segs = json.loads(p.segments_json.read_text()) if p.segments_json.exists() else None
-    outs = list(p.out_dir.glob("*.mp4")) if p.out_dir.exists() else []
+    outs = [f for f in p.out_dir.glob("*.mp4") if ".part." not in f.name] if p.out_dir.exists() else []
     chunks = list(p.transcript_dir.glob("chunk_*.json")) if p.transcript_dir.exists() else []
     rows = [
         ("prepare", p.wav16k.exists() and p.rms_json.exists(), ""),
@@ -94,6 +94,20 @@ def cmd_status(p):
     print(f"{p.cfg['name'] or p.root.name}  ({p.root})")
     for name, done, note in rows:
         print(f"  {'✓' if done else '·'} {name:10} {note}")
+
+    from .clean import human, inventory, total
+    inv = inventory(p)
+    missing = [shown for shown, _, size, _ in inv["material"] if size is None]
+    print("\n  容量")
+    print(f"    {human(total(inv['material'])):>9}  素材: 録画と外部音声（confcut は消しません）"
+          + (f"  見つからない素材: {', '.join(missing)}" if missing else ""))
+    print(f"    {human(total(inv['project'])):>9}  プロジェクト: event.json、タイムテーブル、segments_final.json")
+    print(f"    {human(total(inv['output'])):>9}  書き出し: out/ の動画 {len(inv['output'])} ファイル")
+    print(f"    {human(total(inv['cache'])):>9}  キャッシュ: 作り直せる中間ファイル（`confcut clean` で一覧、`--yes` で消せます）")
+    parts = [shown for shown, _, _, _ in inv["cache"] if ".part." in Path(shown).name]
+    if parts:
+        print(f"  書きかけのファイルが {len(parts)} 個あります（途中で止めた書き出しなど）: {', '.join(parts[:3])}"
+              + (" …" if len(parts) > 3 else ""))
 
 
 def main(argv=None):
@@ -110,7 +124,10 @@ def main(argv=None):
     s.add_argument("--start", help="録画開始時刻 HH:MM:SS（ファイル名から推定できないとき）")
     s.add_argument("--force", action="store_true")
 
-    sub.add_parser("status", help="どこまで進んだかを表示")
+    sub.add_parser("status", help="どこまで進んだかと、区分ごとの容量を表示")
+    s = sub.add_parser("clean", help="作り直せる中間ファイル（キャッシュ）を一覧にする。--yes で消す")
+    s.add_argument("--yes", action="store_true", help="一覧だけでなく、実際に消す（素材とプロジェクトには触れない）")
+    s.add_argument("--include-out", action="store_true", help="書き出した動画（out/）も消す対象に入れる")
     s = sub.add_parser("calibrate", help="切り抜き位置の確認画像とテロップ OCR 結果を出す")
     s.add_argument("at", nargs="*", help="確認する時刻 HH:MM[:SS]（複数可。省略時は基準フレーム）")
     s = sub.add_parser("prepare", help="解析用の音声を取り出す（＋外部音声のズレ計測）")
@@ -138,6 +155,9 @@ def main(argv=None):
     p = Project(a.project)
     if a.cmd == "status":
         return cmd_status(p)
+    if a.cmd == "clean":
+        from . import clean
+        return clean.main(p, yes=a.yes, include_out=a.include_out)
     if a.cmd == "calibrate":
         from . import calibrate
         return calibrate.main(p, a.at)
