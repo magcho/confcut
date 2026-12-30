@@ -92,6 +92,7 @@
 | `true_peak` | `-1.5` | ピークの上限（dBTP） |
 | `highpass` | `80` | 低域カット（Hz）。空調や振動のノイズを減らす。`0` で無効 |
 | `video_filters` | `{}` | セッション id ごとの ffmpeg 映像フィルタ（下記） |
+| `audio_filters` | `{}` | セッション id ごとの ffmpeg 音声フィルタ。`highpass` の後、音量を測る前にかかる（例: `{"s03": "anlmdn=s=0.0002"}` でヒスノイズを減らす）。変えたら `--only <id> --fix-audio` で音声だけ作り直せます |
 
 #### video_filters の例
 
