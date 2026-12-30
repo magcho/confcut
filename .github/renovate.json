@@ -27,7 +27,7 @@
       "groupName": "dev dependencies"
     },
     {
-      "description": "本体の依存（project.dependencies）は普段の更新 PR を出さない（ふだんの更新は lockFileMaintenance でまとめて上げる）。脆弱性の修正だけは vulnerabilityAlerts で個別にすぐ出る",
+      "description": "本体の依存（project.dependencies）は普段の更新 PR を出さない（ふだんの更新は lockFileMaintenance でまとめて上げる）。脆弱性の修正だけは、予定を待たずに uv.lock だけを上げる PR として出る（下限は上げない）。修正版が出ていない脆弱性では PR は出ない。上の vulnerabilityAlerts.enabled: true は既定と同じに見えるが、脆弱性のルールにそのまま写されてこのルールの enabled: false を上書きする役目があるので消さない",
       "matchManagers": ["pep621"],
       "matchDepTypes": ["project.dependencies"],
       "enabled": false

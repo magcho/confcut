@@ -18,6 +18,8 @@ classifiers = [
   "Topic :: Multimedia :: Video :: Conversion",
 ]
 requires-python = ">=3.12,<3.13"
+# 本体の依存の下限（>=）は、付けた時点の uv.lock の版（uv.lock を更新しても下限は上げない）。
+# 下限がないと Renovate がこれらの依存を追わず、脆弱性の修正 PR（vulnerabilityAlerts）も出せないため付けている
 dependencies = [
   # 文字起こし（mlx-whisper）と OCR（ocrmac）は macOS 専用。Linux では入れずに済むようにして、CI のテストを Linux でも回せるようにしている
   "mlx-whisper>=0.4.3; sys_platform == 'darwin'",
@@ -26,8 +28,6 @@ dependencies = [
   "pillow>=13.0.0",
   "rangehttpserver>=1.4.0",
 ]
-# 下限（>=）は uv.lock で動作を確かめた版。下限がないと Renovate がこれらの依存を追わず、
-# 脆弱性の修正 PR（vulnerabilityAlerts）も出せないため付けている
 
 [project.urls]
 Homepage = "https://github.com/magcho/confcut"
