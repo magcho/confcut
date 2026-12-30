@@ -1,7 +1,11 @@
 import http.client
 import io
 import json
+import socket
+import struct
+import sys
 import threading
+import time
 
 import pytest
 
@@ -201,12 +205,38 @@ def test_concurrent_saves_with_same_version_only_one_wins(review_server):
 
 def test_broken_final_json_is_not_served_or_overwritten(review_server):
     review_server.project.final_json.write_text("[{broken")
-    status, _ = review_server.request("GET", "/segments")
+    status, body = review_server.request("GET", "/segments")
     assert status == 500
+    assert "segments_final.json" in json.loads(body)["error"]
+    for version in (review.NO_FILE, "0123456789abcdef"):  # ページは版を知らないので、どの版で送っても通らない
+        assert review_server.save(SEGS, version=version)[0] == 409
     assert review_server.project.final_json.read_text() == "[{broken"
 
 
 # --- 接続切れのログ ---
+
+
+def test_dropped_video_request_is_not_logged(review_server, capsys, monkeypatch):
+    """動画の読み込みをブラウザが途中でやめたときの流れを本当に起こし、トレースバックが出ないことを見る"""
+    (review_server.project.review_dir / "big.mp4").write_bytes(b"\0" * 20_000_000)
+    seen = []
+    original = review.ReviewHTTPServer.handle_error
+
+    def record(self, request, client_address):
+        seen.append(sys.exc_info()[0])
+        original(self, request, client_address)
+
+    monkeypatch.setattr(review.ReviewHTTPServer, "handle_error", record)
+    s = socket.create_connection((review_server.host, review_server.port))
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close() で RST を送る
+    s.sendall(b"GET /big.mp4 HTTP/1.1\r\nHost: x\r\nRange: bytes=0-\r\n\r\n")
+    s.recv(1000)
+    s.close()
+    deadline = time.monotonic() + 5
+    while not seen and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert seen and issubclass(seen[0], review.ReviewHTTPServer.QUIET_ERRORS)  # 接続切れが本当に起きた
+    assert capsys.readouterr().err == ""
 
 
 @pytest.mark.parametrize("exc", [BrokenPipeError, ConnectionResetError])

@@ -94,7 +94,11 @@ def read_final(path):
         raw = path.read_bytes()
     except FileNotFoundError:
         return NO_FILE, None
-    return hashlib.sha256(raw).hexdigest()[:16], raw
+    return version_of(raw), raw
+
+
+def version_of(raw):
+    return hashlib.sha256(raw).hexdigest()[:16]
 
 
 def make_handler(p):
@@ -145,10 +149,12 @@ def make_handler(p):
                 if expected != current:
                     self.send_json(409, {"error": "segments_final.json が別の場所で更新されています", "version": current}, current)
                     return
+                raw = json.dumps(data, ensure_ascii=False, indent=1).encode()
                 tmp = p.final_json.with_suffix(".part.json")
-                tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+                tmp.write_bytes(raw)
                 tmp.replace(p.final_json)
-                current, _ = read_final(p.final_json)
+                # 書いた bytes から版を出す（読み直すと、その間の手での編集を自分の版として返してしまう）
+                current = version_of(raw)
             self.send_response(204)
             self.send_header("ETag", f'"{current}"')
             self.end_headers()
