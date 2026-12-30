@@ -30,6 +30,11 @@ def test_deep_merge_keeps_nested_defaults_and_does_not_mutate():
     assert DEFAULTS["export"]["lufs"] == -16.0
 
 
+def test_export_pad_defaults_to_zero():
+    # 確認画面で決めた切り位置どおりに書き出すため、既定では余白を足さない
+    assert DEFAULTS["export"]["pad"] == 0
+
+
 def test_sample_project_loads(sample_dir):
     p = Project(sample_dir)
     assert [t["id"] for t in p.talks] == ["opening", "s01", "s02", "sp01", "lt01", "lt02", "lt03", "closing"]

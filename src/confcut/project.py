@@ -31,7 +31,7 @@ DEFAULTS = {
     "transcribe": {"model": "mlx-community/whisper-large-v3-turbo", "language": "ja", "prompt": "", "chunk_min": 30},
     "review": {"port": 8765, "window_sec": 30},
     "export": {
-        "pad": 2.0,
+        "pad": 0.0,
         "filename": "{id}_{title}",
         "workers": ["x264", "vt"],
         "x264_crf": 16,
