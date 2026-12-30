@@ -21,6 +21,7 @@ uv run ruff check .    # lint
 - `.github/workflows/release.yml` は `v*` のタグの push で動き（`vX.Y.Z` の形でなければ失敗します）、タグと `pyproject.toml` の `version` を確かめてから、`CHANGELOG.md` のその版の節（`.github/scripts/release_notes.py` が取り出す）をノートにして GitHub リリースを作ります。
 - 版は `pyproject.toml` の `version` だけに書きます。`confcut.__version__` は `importlib.metadata` で読みます。
 - `--locked` なので、`pyproject.toml` の依存を変えたら `uv lock` で `uv.lock` も更新してください。
+- 本体の依存（`project.dependencies`）には下限（`>=`）を付けます。下限がないと Renovate がその依存を追わず、脆弱性の修正 PR が出ません。普段の更新は依存ごとの PR ではなく、週 1 回のロックファイル更新（`lockFileMaintenance`）でまとめて上がります（`.github/renovate.json`）。
 - ruff はバグにつながりやすいルール（`F`, `B`）だけを見ます。整形（formatter）は強制していないので、関係ない行の整形し直しはしないでください。`B905`（`zip()` の `strict=`）は、長さが違うときに短い方に合わせる前提の箇所があるので外しています。
 - 1 行は 130 文字まで（`line-length = 130`）。
 
