@@ -51,7 +51,7 @@ uv run ruff check .    # lint
 - 再実行したときの動きは段階ごとに違います。`prepare`（WAV・音量・ズレ）、`transcribe`（チャンク）、`export`（書き出し済み動画）は作成済みを飛ばし、`segment` は OCR キャッシュ（`ocr_cache.json`）を使い回します。`review` は `review/clips/` のクリップを使い回し、`index.html` は毎回作り直します。`layout.json` と `segments.json` は毎回作り直し、`confcut sync` は呼ぶたびにズレを測り直します。`--force` があるのは `init` / `prepare` / `export` だけです（`segment` や `transcribe` に付けると引数のエラーになります）。
 - `segment` を作り直しても `segments_final.json`（確認画面で調整した区間）は残り、`export` はそちらを優先します（`Project.load_segments()`）。区間を作り直したのに書き出しに反映されないときは、ここを確認してください。
 - `mlx_whisper`（`transcribe.py`）と `ocrmac`（`segment.ocr()`）は、モジュールの先頭ではなく関数の中で読み込んでいます。
-- 利用者向けのメッセージ、コメント、ドキュメントは日本語です。コミットメッセージは英語で書いています。
+- 利用者向けのメッセージ、コメント、ドキュメント、コミットメッセージは日本語で書きます。squash マージでは PR の題がそのままコミットの題になるので、PR の題と本文も日本語にしてください。Renovate が自動で作る依存更新のコミットと PR は英語のままです。
 
 ## テスト
 
