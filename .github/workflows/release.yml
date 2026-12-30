@@ -1,0 +1,23 @@
+name: Release
+
+# vX.Y.Z のタグを push したら、CHANGELOG.md のその版の節をノートにして GitHub リリースを作る。
+# タグと pyproject.toml の version が合わないとき、CHANGELOG.md にその版の節がないときは、リリースを作らずに失敗する。
+# 手順は docs/releasing.md
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: タグと版を確かめて、リリースノートを取り出す
+        run: python3 .github/scripts/release_notes.py "$GITHUB_REF_NAME" > release-notes.md
+      - name: GitHub リリースを作る
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file release-notes.md
