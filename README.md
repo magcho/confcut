@@ -284,6 +284,8 @@ uv run pytest          # テスト（ffmpeg や OCR を使わない部分）
 uv run ruff check .    # lint
 ```
 
+テストと lint は Linux でも動きます（CI は Linux で回しています）。Linux では文字起こし（mlx-whisper）と OCR（ocrmac）が入らないので、`transcribe` や `segment` などの本番の処理は macOS でしか動きません。
+
 ## ライセンス
 
 [MIT](LICENSE)

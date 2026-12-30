@@ -22,6 +22,8 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
+          # test ジョブとキャッシュを取り合わないように分ける
+          cache-suffix: lint
       - run: uv run --locked --only-group dev ruff check .
 
   test:

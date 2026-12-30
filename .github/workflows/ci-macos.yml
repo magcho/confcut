@@ -1,7 +1,7 @@
 name: CI (macOS)
 
 # 実際に動かす環境（macOS / Apple Silicon）で、依存が入ることとテストが通ることを確かめる。
-# 依存が変わる PR（Renovate の更新を含む）と main への push のときだけ動かす
+# 依存やこのワークフローが変わる PR（Renovate の更新を含む）と main への push、手での実行のときだけ動かす
 on:
   push:
     branches: [main]
@@ -10,6 +10,8 @@ on:
       - pyproject.toml
       - uv.lock
       - .github/workflows/ci-macos.yml
+  # コードだけを変えたときも、必要なら手で macOS での確認を回せるようにする
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,7 +21,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
+  test-macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
