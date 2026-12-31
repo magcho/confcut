@@ -10,6 +10,7 @@
   export.denoise に書いたセッションだけ、切り出した音声に DeepFilterNet3（外部コマンド deep-filter）をかけてから
   上の処理に回す。ゲインの前の元の音にかけるほうが自然に聞こえるため。標準ではかけない。
 """
+import json
 import math
 import re
 import shutil
@@ -75,11 +76,28 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
         "vt": ["-c:v", "h264_videotoolbox", "-b:v", str(c["vt_bitrate"]), "-profile:v", "high"],
     }
     vfilters = c["video_filters"]
+    # 仮置きのまま（見つからず、確認画面でも決めていない）の区間は、位置が当てにならないので書き出さない
+    pending = [s["id"] for s in segs if s.get("provisional")]
+    segs = [s for s in segs if not s.get("provisional")]
+    absent = [t["id"] for t in p.talks if t["id"] not in {s["id"] for s in segs} | set(pending)]
+    if src == p.segments_json:
+        pending += absent
+    elif p.segments_json.exists():
+        # 自動で見つかっていて segments_final.json にないものは、確認画面で「書き出す」の印を外したもの。
+        # どちらにもないものは、見つからないまま抜けている（仮置きを出さなかった版で保存したときなど）
+        detected = {s["id"] for s in json.loads(p.segments_json.read_text())}
+        pending += [i for i in absent if i not in detected]
+    order = [t["id"] for t in p.talks]
+    pending.sort(key=lambda i: order.index(i) if i in order else len(order))
+    undecided = [i for i in pending if i in only]
+    if undecided:
+        raise SystemExit(f"切り位置をまだ決めていないセッションです: {undecided}\n"
+                         "`confcut review` の確認画面で切り位置を決め、「書き出す」に印を付けてください。")
     unknown = set(only) - {s["id"] for s in segs}
     if unknown:
         raise SystemExit(f"{src.name} にない id です: {sorted(unknown)}")
     denoise = denoise_settings(c)
-    typo = set(denoise) - {s["id"] for s in segs}
+    typo = set(denoise) - {s["id"] for s in segs} - set(pending)
     if typo:
         print(f"注意: export.denoise に {src.name} にない id があります（かけません）: {sorted(typo)}", flush=True)
     # ノイズ除去するセッションがあるなら、書き出しを始める前に deep-filter があるか確かめる
@@ -178,6 +196,15 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
         if bad:
             raise SystemExit(f"不明なワーカー: {sorted(bad)}（x264 / vt）")
     print(f"区間: {src.name}、音声: {'外部音声' if source == 'external' else '録画'}、ワーカー: {workers}")
+    if pending and not only:
+        print(f"注意: 切り位置をまだ決めていないので書き出さないセッション: {pending}\n"
+              "      書き出すには、`confcut review` の確認画面で切り位置を決め、「書き出す」に印を付けてください。")
+    elif absent and not only and not p.segments_json.exists():  # confcut clean のあとなど。見つからなかったのか、印を外したのか分からない
+        print(f"{src.name} にないので書き出さないセッション: {absent}")
+
+    if not segs:
+        print("書き出すセッションがありません。")
+        return
 
     # 長い順に並べ、速い x264 は先頭（長いもの）から、ほかは末尾（短いもの）から取る
     queue = sorted((s for s in segs if not only or s["id"] in only), key=lambda s: s["end"] - s["start"], reverse=True)

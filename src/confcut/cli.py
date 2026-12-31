@@ -79,16 +79,23 @@ def _relpath(f, root):
 
 def cmd_status(p):
     segs = json.loads(p.segments_json.read_text()) if p.segments_json.exists() else None
+    pending = 0
+    if p.final_json.exists():
+        try:
+            pending = sum(1 for s in json.loads(p.final_json.read_text()) if s.get("provisional"))
+        except (ValueError, AttributeError, TypeError):
+            pass  # 手で直して壊れていても、進み具合の表示は続ける
     outs = [f for f in p.out_dir.glob("*.mp4") if ".part." not in f.name] if p.out_dir.exists() else []
     chunks = list(p.transcript_dir.glob("chunk_*.json")) if p.transcript_dir.exists() else []
     rows = [
         ("prepare", p.wav16k.exists() and p.rms_json.exists(), ""),
         ("sync", not p.audio_files or p.cfg["audio"]["offset"] != "auto" or p.sync_json.exists(),
          "" if not p.audio_files else (f'{json.loads(p.sync_json.read_text())["offset"] * 1000:+.1f} ms' if p.sync_json.exists() else "")),
-        ("layout", not p.cfg["layout"]["enabled"] or p.layout_json.exists(), ""),
+        ("layout", not p.cfg["layout"]["enabled"] or not p.cfg["caption"]["enabled"] or p.layout_json.exists(), ""),
         ("segment", segs is not None, f"{len(segs)} / {len(p.talks)} セッション" if segs is not None else ""),
         ("transcribe", bool(chunks), f"{len(chunks)} チャンク" if chunks else ""),
-        ("review", p.final_json.exists(), "segments_final.json あり" if p.final_json.exists() else "未調整（segments.json で書き出し）"),
+        ("review", p.final_json.exists(), "未調整（segments.json で書き出し）" if not p.final_json.exists() else "segments_final.json あり"
+         + (f"（切り位置を決めていない仮置き {pending} セッション）" if pending else "")),
         ("export", bool(outs), f"{len(outs)} ファイル" if outs else ""),
     ]
     print(f"{p.cfg['name'] or p.root.name}  ({p.root})")

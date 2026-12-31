@@ -39,7 +39,7 @@ uv run ruff check .    # lint
 | `segment` | `segment.py` | テロップ OCR とタイムテーブルの照合で区間を推定 | `segments.json`, `ocr_cache.json` |
 | `transcribe` | `transcribe.py` | 文字起こし（確認画面の補助。区間の検出には使わない） | `transcript/chunk_*.json` |
 | `analyze` | `cli.py` | prepare → layout → segment → transcribe をまとめて実行 | — |
-| `review` | `review.py`, `review_template.html` | 確認画面を作り、ローカルサーバーで配信。開いたときに `GET /segments` で今の内容と版を読み、調整は版（`If-Match`）を付けて `POST /save` で保存。版が違えば上書きせずに断る | `review/`, `segments_final.json` |
+| `review` | `review.py`, `review_template.html`, `placement.py` | 確認画面を作り、ローカルサーバーで配信。開いたときに `GET /segments` で今の内容と版を読み、調整は版（`If-Match`）を付けて `POST /save` で保存。版が違えば上書きせずに断る。離れた位置のプレビューは `POST /clip` でその場で作る。見つからなかったセッションは `placement.py` がタイムテーブルから位置を決めて仮置きする | `review/`, `segments_final.json` |
 | `export` | `export.py` | セッションごとの動画を書き出す（選んだセッションだけ DeepFilterNet3 でノイズ除去） | `out/*.mp4` |
 | `clean` | `clean.py` | ファイルを素材・プロジェクト・書き出し・キャッシュ・その他に分けて一覧にし、`--yes` でキャッシュを消す。消す前に自動の値を固定する | `event.json` の `audio.offset`、`segments_final.json`（固定するときだけ） |
 
@@ -51,9 +51,10 @@ uv run ruff check .    # lint
 ## 実装の決まりごと
 
 - 外部コマンドは `project.run()`（`subprocess.run(..., check=True)` の薄い包み）か `subprocess.run` で呼びます。例外は `layout.py` のフレーム読み出しで、ここだけ `subprocess.Popen` を使っています。
-- 次のものは、一時ファイル（`.part.*`）に書いてから置きかえます: `prepare` の 16kHz WAV、`export` の動画、`review` の `/save`、`clean` が固定のために書く `event.json` と `segments_final.json`。途中で止めても壊れたファイルが残らないようにするためです。`export.denoise` の中間の WAV は `tempfile.TemporaryDirectory`（`confcut-denoise-*`）に置き、そのセッションの書き出しが終われば失敗しても消します（プロジェクトフォルダの外なので `clean` の対象ではありません）。ほかの出力（`rms_1s.json`, `layout.json`, `segments.json`、確認画面のクリップなど）は直接書いています。
+- 次のものは、一時ファイル（`.part.*`）に書いてから置きかえます: `prepare` の 16kHz WAV、`export` の動画、`review` の `/save` と確認画面のクリップ、`clean` が固定のために書く `event.json` と `segments_final.json`。途中で止めても壊れたファイルが残らないようにするためです。`export.denoise` の中間の WAV は `tempfile.TemporaryDirectory`（`confcut-denoise-*`）に置き、そのセッションの書き出しが終われば失敗しても消します（プロジェクトフォルダの外なので `clean` の対象ではありません）。ほかの出力（`rms_1s.json`, `layout.json`, `segments.json`、`review/index.html` など）は直接書いています。
 - 再実行したときの動きは段階ごとに違います。`prepare`（WAV・音量・ズレ）、`transcribe`（チャンク）、`export`（書き出し済み動画）は作成済みを飛ばし、`segment` は OCR キャッシュ（`ocr_cache.json`）を使い回します。`review` は `review/clips/` のクリップを使い回し、`index.html` は毎回作り直します。`layout.json` と `segments.json` は毎回作り直し、`confcut sync` は呼ぶたびにズレを測り直します。`--force` があるのは `init` / `prepare` / `export` だけです（`segment` や `transcribe` に付けると引数のエラーになります）。
 - `segment` を作り直しても `segments_final.json`（確認画面で調整した区間）は残り、`export` はそちらを優先します（`Project.load_segments()`）。区間を作り直したのに書き出しに反映されないときは、ここを確認してください。
+- `segments.json` には自動で見つけた区間だけを書きます。見つからなかったセッションの仮置きは、`review.build()` が毎回計算します。人が「書き出す」に印を付けるまで、確認画面はその区間を `"provisional": true` 付きで `segments_final.json` に保存します。`load_segments()` はそれも返すので、書き出しなど位置を信じて使う側では除いてください。印を付けた区間には `autoStart` / `autoEnd` を付けません（仮置きの位置が変わったときに、一緒に動かさないため）。
 - 新しい中間ファイルを足したら、`clean.CACHE_PATTERNS` にも足してください（フォルダとファイル名のパターンの組で、フォルダは完全一致）。パターンに当たらないファイルは「その他」として `clean` で消されません（消してよいものだけを書き並べる形にして、LUT など利用者のファイルを消さないため）。素材とプロジェクトファイルは、パターンに当たっても消しません。
 - `mlx_whisper`（`transcribe.py`）と `ocrmac`（`segment.ocr()`）は、モジュールの先頭ではなく関数の中で読み込んでいます。
 - 利用者向けのメッセージ、コメント、ドキュメント、コミットメッセージは日本語で書きます。squash マージでは PR の題がそのままコミットの題になるので、PR の題と本文も日本語にしてください。Renovate が自動で作る依存更新のコミットと PR は英語のままです。
@@ -73,7 +74,8 @@ uv run ruff check .    # lint
 - **音量そろえに `loudnorm` は使わない。** 内部で 192kHz 処理になって遅く、ダイナミックモードでは音量が揺れるためです。区間全体のラウドネスを `ebur128` で測って一律にゲインをかけ、リミッターを通します（`export.py`）。`audio_filters` は音量を測る前にかかります。
 - **映像は x264 と VideoToolbox のワーカーで分担する**（既定は `["x264", "vt"]`）。VideoToolbox はエンコーダが 1 基なので、`vt` を 2 つ並べても速くなりません。
 - **文字起こしは区間の検出に使わない。** 境界の確認画面と、概要欄づくりの素材のためです。
+- **見つからなかったセッションは、仮置きのまま書き出さない。** 位置は予定からの推測で数分ずれることがあり、気づかずに違う場面の動画ができるほうが困るためです。書き出さなかったことは `export` の最初に知らせます。
 - **同じセッションが何度も見つかったら（リハーサルなど）、予定時刻に最も近いものを採る**（`segment.py`）。
-- **確認画面のクリップは元動画のフレーム境界から切る。** 整数秒から切ると、29.97fps などでクリップのフレームが元動画とフレーム未満ずれるためです（`review.build()` の中の `make_clip`）。
+- **確認画面のクリップは元動画のフレーム境界から切る。** 整数秒から切ると、29.97fps などでクリップのフレームが元動画とフレーム未満ずれるためです（`review.make_clip()`）。
 - **キーフレーム時刻は ffprobe の出力の最初の列だけ読む。** side data の付いたフレームは `0.000000,` のように区切りが付くためです（`layout.py`）。
 - **サンプル・テスト・宣伝動画には架空のイベントだけを使う。** 公開リポジトリなので、実在のイベント名・人物・団体、実際の録画の情報は入れません（`examples/sample`、`docs/promo` も架空のデータです）。

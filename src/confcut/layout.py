@@ -36,6 +36,9 @@ def grab(p, t, crop):
 
 def main(p):
     c = p.cfg["layout"]
+    if not p.cfg["caption"]["enabled"]:
+        print("caption.enabled が false なので省略（セッションの自動検出をしないため）")
+        return
     if not c["enabled"]:
         print("layout.enabled が false なので省略（録画全体をテロップ OCR で調べます）")
         return
