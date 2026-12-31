@@ -64,6 +64,7 @@ const TITLE = __TITLE__;
 const FPS = __FPS_NUM__ / __FPS_DEN__;
 const PEAK_HZ = 100;
 const WIN = __WINDOW__;  // プレビューは中心の前後 WIN 秒
+const DETECT = __DETECT__;  // 自動検出をする設定か（caption.enabled）
 const OVERVIEW = __OVERVIEW__;  // 録画全体の長さ、1秒ごとの音量（dB）、登壇中と判定した区間
 document.title = `${TITLE} 切り出し確認`;
 document.getElementById("title").textContent = document.title;
@@ -509,9 +510,10 @@ document.addEventListener("keydown", ev => {
 
 // 仮置きの位置をどう決めたか
 const placedNote = s => {
-  if (s.outside) return `自動で見つからず、予定（${s.planned_clock}）は録画の範囲の外です。録画の端に置いています。`;
+  const why = DETECT ? "自動で見つからなかったので" : "自動検出をしない設定なので";
+  if (s.outside) return `${why}、タイムテーブルから位置を決めました。予定（${s.planned_clock}）が録画の範囲の外なので、録画の端に置いています。`;
   const m = Math.round(Math.abs(s.shift) / 60);
-  return `自動で見つからなかったので、予定（${s.planned_clock}）` + (m ? `から、近くのセッションに合わせて約${m}分${s.shift > 0 ? "遅い" : "早い"}位置に置きました。` : "の位置に置きました。");
+  return `${why}、予定（${s.planned_clock}）` + (m ? `から、近くのセッションに合わせて約${m}分${s.shift > 0 ? "遅い" : "早い"}位置に置きました。` : "の位置に置きました。");
 };
 const cards = [];
 // 決めていない仮置きの数。押すと、画面の上から見て次のものへ動く
@@ -561,7 +563,7 @@ const renderList = () => DATA.forEach((s, i) => {
     card.classList.toggle("provisional", !!s.provisional && !st.enabled);
     badge.textContent = st.enabled ? "位置を決めました" : "仮置き（書き出されません）";
     badge.classList.toggle("done", st.enabled);
-    if (s.provisional) why.textContent = st.enabled ? "自動では見つからなかったセッションです。保存した位置で書き出します。"
+    if (s.provisional) why.textContent = st.enabled ? (DETECT ? "自動では見つからなかったセッションです。" : "") + "保存した位置で書き出します。"
       : placedNote(s) + "切り位置を決めて「書き出す」に印を付けると、書き出されるようになります。";
   };
   card.append(

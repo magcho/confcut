@@ -358,6 +358,19 @@ def test_review_page_opens_with_nothing_detected(analyzed):
     assert all(s["provisional"] for s in page_data(analyzed)["DATA"])
 
 
+def test_wording_when_detection_is_turned_off(analyzed, capsys):
+    """自動検出をしない設定のときに「見つからなかった」とは言わない"""
+    analyzed.segments_json.write_text("[]")
+    review.build(analyzed)
+    assert "const DETECT = true;" in (analyzed.review_dir / "index.html").read_text()
+    assert "自動で見つからなかった" in capsys.readouterr().out
+    analyzed.cfg["caption"]["enabled"] = False
+    review.build(analyzed)
+    assert "const DETECT = false;" in (analyzed.review_dir / "index.html").read_text()
+    out = capsys.readouterr().out
+    assert "自動検出をしない設定なので" in out and "見つからなかった" not in out
+
+
 def test_saved_session_that_detection_lost_stays_on_the_page(analyzed, capsys):
     """前に見つけて保存したセッションを、あとの segment が見つけられなくても、画面から（次の保存で）消えない"""
     analyzed.final_json.write_text(json.dumps([{"id": "s02", "start": 5000.0, "end": 6000.0}, {"id": "old", "start": 1, "end": 2}]))

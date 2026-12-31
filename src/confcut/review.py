@@ -100,7 +100,8 @@ def build(p):
     placed = place_missing(p, segs)
     segs = sorted(segs + placed, key=lambda s: s["start"])
     if placed:
-        print(f"自動で見つからなかったセッションを、タイムテーブルの位置に仮置きしました: {[s['id'] for s in placed]}\n"
+        what = "自動で見つからなかったセッションを" if p.cfg["caption"]["enabled"] else "自動検出をしない設定なので、セッションを"
+        print(f"{what}タイムテーブルの位置に仮置きしました: {[s['id'] for s in placed]}\n"
               "      確認画面で切り位置を決めて「書き出す」に印を付けるまで、書き出されません。")
     final = {s["id"]: s for s in json.loads(p.final_json.read_text())} if p.final_json.exists() else None
     lost = [i for i in (final or {}) if i not in {s["id"] for s in segs}]
@@ -125,6 +126,7 @@ def build(p):
     info = p.video_info
     page = (files("confcut").joinpath("review_template.html").read_text()
             .replace("__DATA__", json.dumps(segs, ensure_ascii=False))
+            .replace("__DETECT__", json.dumps(bool(p.cfg["caption"]["enabled"])))
             .replace("__OVERVIEW__", json.dumps(overview(p)))
             .replace("__WINDOW__", str(int(p.cfg["review"]["window_sec"])))
             .replace("__TITLE__", json.dumps(p.cfg["name"] or p.timetable.get("event", "") or p.root.name, ensure_ascii=False))

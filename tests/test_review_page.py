@@ -67,3 +67,16 @@ def test_detected_session_as_before():
     st, out = reopen(AUTO, {"start": 90, "end": 150, "autoStart": 90, "autoEnd": 160})
     assert (st["start"], st["end"]) == (100, 150)  # 直していない方だけ、新しい自動値になる
     assert out["autoStart"] == 100
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_placed_note_says_why(outside):
+    """なぜ仮置きなのか。自動検出をしない設定のときは「見つからなかった」とは言わない"""
+    html = files("confcut").joinpath("review_template.html").read_text()
+    code = re.search(r"^const placedNote = .*?^};", html, re.M | re.S)[0]
+    s = json.dumps({"planned_clock": "10:00:00", "shift": 0, "outside": outside})
+    notes = [subprocess.run(["node", "-e", f"const DETECT = {d};\n{code}\nconsole.log(placedNote({s}))"],
+                            check=True, capture_output=True, text=True).stdout for d in ("true", "false")]
+    assert notes[0].startswith("自動で見つからなかったので、")
+    assert notes[1].startswith("自動検出をしない設定なので、") and "見つから" not in notes[1]
+    assert all(("範囲の外" in n) == outside for n in notes)
