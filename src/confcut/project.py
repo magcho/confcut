@@ -26,7 +26,7 @@ DEFAULTS = {
     "timetable": "timetable.json",
     "audio": {"files": [], "offset": "auto"},
     "layout": {"enabled": True, "crop": None, "ref_time": None, "min_run_sec": 60},
-    "caption": {"crop": None, "sample_sec": 20, "match_min": 0.45, "languages": ["ja-JP", "en-US"]},
+    "caption": {"enabled": True, "crop": None, "sample_sec": 20, "match_min": 0.45, "languages": ["ja-JP", "en-US"]},
     "trim": {"silence_db": -50},
     "transcribe": {"model": "mlx-community/whisper-large-v3-turbo", "language": "ja", "prompt": "", "chunk_min": 30},
     "review": {"port": 8765, "window_sec": 30},
@@ -239,6 +239,8 @@ class Project:
 
     # ---- 区間 ----
     def load_segments(self, prefer_final=True):
+        """区間のリストと、読んだファイル。segments_final.json には、確認画面でまだ決めていない仮置きの区間
+        （"provisional": true）も入っていることがある。書き出しに使うときは除くこと"""
         if prefer_final and self.final_json.exists():
             return json.loads(self.final_json.read_text()), self.final_json
         if self.segments_json.exists():

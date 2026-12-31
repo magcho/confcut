@@ -1,10 +1,14 @@
 """各境界の前後をプレビュー用の短い動画にし、タイムラインで切り位置を調整する確認画面 review/index.html を作って配信する。
 画面での調整は自動で segments_final.json に保存される（サーバー経由）。
 
+自動で見つからなかったセッションも、タイムテーブルの位置に仮置きして（placement.py）必ず画面に出す。
+人が「書き出す」に印を付けるまでは "provisional": true を付けて保存し、書き出しには使わない。
+
 古いタブや手で直したファイルを上書きしないように、保存は版（ファイル内容のハッシュ）を確かめてから行う。
   GET  /segments  今の segments_final.json と版を返す（ページは開いたときにこれを読む）
   POST /save      If-Match に読んだときの版を付けて送る。版が違えば 409、版がなければ 428 で断り、ファイルは変えない。
                   保存できたら新しい版を ETag で返す（ページは次の保存にそれを使う）
+  POST /clip      {"at": 録画内の秒} の前後のプレビューを作って返す（切り位置を離れた所へ動かすとき）
 """
 import contextlib
 import errno
@@ -14,6 +18,7 @@ import json
 import math
 import os
 import stat
+import subprocess
 import tempfile
 import sys
 import threading
@@ -26,73 +31,102 @@ from urllib.parse import urlsplit
 import numpy as np
 from RangeHTTPServer import RangeRequestHandler
 
-from . import transcribe
+from . import segment, transcribe
+from .placement import place_missing
 from .project import run
 
 PEAK_HZ = 100  # 波形は10msごとの最大振幅
+
+
+def make_clip(p, name, center):
+    """center 秒の前後 window_sec 秒の、プレビュー用の動画・サムネイル・波形を review/clips/ に作る（あれば使い回す）。
+    (ページから見た動画のパス, 動画の先頭が録画の何秒目か) を返す。
+
+    どれも一時ファイルに書いてから置きかえる（途中で止めたときの壊れたファイルを、次から使い回さないように）。"""
+    win = int(p.cfg["review"]["window_sec"])
+    clips = p.review_dir / "clips"
+    clips.mkdir(parents=True, exist_ok=True)
+    fps = p.video_info["fps"]
+    # 元動画のフレーム境界から切り出す。こうするとクリップ内の時刻 + base がそのまま元動画のフレーム時刻になる
+    # （整数秒から切ると、29.97fps などではクリップのフレームが元動画とフレーム未満ずれる）
+    n0 = max(0, math.floor((center - win) * fps))
+    base = n0 / fps
+    stem = f"{name}_f{n0}"
+    path = clips / f"{stem}.mp4"
+    if not path.exists():
+        # 切り捨てて書くことで、丸め誤差で先頭フレーム n0 を落とさないようにする
+        part = clips / f"{stem}.part.mp4"
+        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{math.floor(base * 1e6) / 1e6:.6f}", "-t", f"{2 * win}",
+             "-i", str(p.video), "-vf", "scale=640:-2", "-c:v", "h264_videotoolbox", "-b:v", "1500k",
+             "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(part)])
+        part.replace(path)
+    strip = clips / f"{stem}_strip.jpg"
+    if not strip.exists():
+        part = clips / f"{stem}_strip.part.jpg"
+        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(path),
+             "-vf", f"fps=1,scale=96:-2,tile={2 * win}x1", "-frames:v", "1", "-q:v", "4", str(part)])
+        part.replace(strip)
+    peaks = clips / f"{stem}_peaks.json"
+    if not peaks.exists():
+        with wave.open(str(p.wav16k)) as w:
+            sr = w.getframerate()
+            w.setpos(min(int(base * sr), w.getnframes()))
+            x = np.abs(np.frombuffer(w.readframes(2 * win * sr), np.int16).astype(np.int32))
+        step = sr // PEAK_HZ
+        x = x[:len(x) // step * step].reshape(-1, step).max(axis=1)
+        write_atomic(peaks, json.dumps((np.sqrt(x / 32768) * 255).astype(int).tolist()).encode())
+    return f"clips/{stem}.mp4", base
+
+
+def words_near(p, text, center):
+    """center 秒の前後のプレビューに出す文字起こし"""
+    win = int(p.cfg["review"]["window_sec"])
+    return [x for x in text if center - win <= x["end"] and x["start"] <= center + win]
+
+
+def overview(p):
+    """離れた位置を探すための、録画全体の見取り図: 1秒ごとの音量と、登壇中と判定した区間"""
+    rms = json.loads(p.rms_json.read_text()) if p.rms_json.exists() else []
+    runs = []
+    if p.cfg["layout"]["enabled"] and p.layout_json.exists() and json.loads(p.layout_json.read_text()):
+        runs = segment.talk_runs(p, quiet=True)
+    return {"duration": p.video_info["duration"], "rms": [round(v) for v in rms], "runs": runs}
 
 
 def build(p):
     segs, _ = p.load_segments(prefer_final=False)
     if not p.wav16k.exists():  # confcut clean で消したあとなど
         raise SystemExit(f"{p.wav16k.relative_to(p.root)} がありません。先に `confcut prepare` を実行してください。")
+    placed = place_missing(p, segs)
+    segs = sorted(segs + placed, key=lambda s: s["start"])
+    if placed:
+        print(f"自動で見つからなかったセッションを、タイムテーブルの位置に仮置きしました: {[s['id'] for s in placed]}\n"
+              "      確認画面で切り位置を決めて「書き出す」に印を付けるまで、書き出されません。")
     final = {s["id"]: s for s in json.loads(p.final_json.read_text())} if p.final_json.exists() else None
     lost = [i for i in (final or {}) if i not in {s["id"] for s in segs}]
     if lost:
-        # 確認画面は segments.json にあるセッションだけを保存するので、ここにないものは次の保存で segments_final.json から消える
-        print(f"注意: {p.final_json.name} にあるのに {p.segments_json.name} で見つからなかったセッションがあります: {lost}\n"
+        # 確認画面はタイムテーブルにあるセッションだけを保存するので、ここにないものは次の保存で segments_final.json から消える
+        print(f"注意: {p.final_json.name} にあるのにタイムテーブルにないセッションがあります: {lost}\n"
               f"      確認画面で保存すると、これらは {p.final_json.name} から消えます（書き出されなくなります）。"
               f"残したいなら、保存する前に {p.final_json.name} を写しておいてください。")
-    win = int(p.cfg["review"]["window_sec"])
-    clips = p.review_dir / "clips"
-    clips.mkdir(parents=True, exist_ok=True)
     text = transcribe.load(p)
-
-    with wave.open(str(p.wav16k)) as w:
-        sr = w.getframerate()
-        audio = np.frombuffer(w.readframes(w.getnframes()), np.int16)
-
-    fps = p.video_info["fps"]
-
-    def make_clip(name, center):
-        # 元動画のフレーム境界から切り出す。こうするとクリップ内の時刻 + base がそのまま元動画のフレーム時刻になる
-        # （整数秒から切ると、29.97fps などではクリップのフレームが元動画とフレーム未満ずれる）
-        n0 = max(0, math.floor((center - win) * fps))
-        base = n0 / fps
-        stem = f"{name}_f{n0}"
-        path = clips / f"{stem}.mp4"
-        if not path.exists():
-            # 切り捨てて書くことで、丸め誤差で先頭フレーム n0 を落とさないようにする
-            run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{math.floor(base * 1e6) / 1e6:.6f}", "-t", f"{2 * win}",
-                 "-i", str(p.video), "-vf", "scale=640:-2", "-c:v", "h264_videotoolbox", "-b:v", "1500k",
-                 "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(path)])
-        strip = clips / f"{stem}_strip.jpg"
-        if not strip.exists():
-            run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(path),
-                 "-vf", f"fps=1,scale=96:-2,tile={2 * win}x1", "-frames:v", "1", "-q:v", "4", str(strip)])
-        peaks = clips / f"{stem}_peaks.json"
-        if not peaks.exists():
-            a = int(base * sr)
-            x = np.abs(audio[a:a + 2 * win * sr].astype(np.int32))
-            step = sr // PEAK_HZ
-            x = x[:len(x) // step * step].reshape(-1, step).max(axis=1)
-            peaks.write_text(json.dumps((np.sqrt(x / 32768) * 255).astype(int).tolist()))
-        return f"clips/{stem}.mp4", base
 
     for s in segs:
         sv = final.get(s["id"]) if final is not None else None
-        s["saved"] = sv and {k: sv.get(k) for k in ("start", "end", "autoStart", "autoEnd")}
+        s["saved"] = sv and {k: sv.get(k) for k in ("start", "end", "autoStart", "autoEnd", "provisional")}
         s["skipped"] = final is not None and sv is None
         for which in ("start", "end"):
             center = sv[which] if sv else s[which]
-            s[f"clip_{which}"], s[f"clip_{which}_base"] = make_clip(f'{s["id"]}_{which}', center)
-            s[f"text_{which}"] = [x for x in text if center - 25 <= x["start"] <= center + 25]
+            s[f"clip_{which}"], s[f"clip_{which}_base"] = make_clip(p, f'{s["id"]}_{which}', center)
+            s[f"text_{which}"] = words_near(p, text, center)
         s["expected_min"] = p.expected_minutes(p.talk(s["id"]))
         print("clip", s["id"], flush=True)
 
     info = p.video_info
     page = (files("confcut").joinpath("review_template.html").read_text()
             .replace("__DATA__", json.dumps(segs, ensure_ascii=False))
+            .replace("__OVERVIEW__", json.dumps(overview(p)))
+            .replace("__WINDOW__", str(int(p.cfg["review"]["window_sec"])))
             .replace("__TITLE__", json.dumps(p.cfg["name"] or p.timetable.get("event", "") or p.root.name, ensure_ascii=False))
             .replace("__REC0__", str(p.rec0))
             .replace("__FPS_NUM__", str(info["fps_num"])).replace("__FPS_DEN__", str(info["fps_den"])))
@@ -155,6 +189,7 @@ def write_atomic(path, raw):
 
 def make_handler(p):
     lock = threading.Lock()  # 版の確認から書き込みまでを、同時に来た保存と混ざらないようにする
+    clip_lock = threading.Lock()  # プレビューは1つずつ作る（同じ場所を同時に頼まれても、同じファイルに書き合わない）
 
     class Handler(RangeRequestHandler):
         def send_json(self, status, obj, version=None):
@@ -182,7 +217,11 @@ def make_handler(p):
             self.send_json(200, {"version": version, "segments": segments}, version)
 
         def do_POST(self):
-            if urlsplit(self.path).path != "/save":
+            path = urlsplit(self.path).path
+            if path == "/clip":
+                self.post_clip()
+                return
+            if path != "/save":
                 self.send_error(404)
                 return
             try:
@@ -207,6 +246,31 @@ def make_handler(p):
             self.send_response(204)
             self.send_header("ETag", f'"{current}"')
             self.end_headers()
+
+        def post_clip(self):
+            # ほかのサイトのページから勝手に動画を作らされないように、JSON だけを受ける（ブラウザは別サイトへ JSON を送る前に許可を求める）
+            if self.headers.get_content_type() != "application/json":
+                self.send_json(415, {"error": "application/json で送ってください"})
+                return
+            try:
+                at = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["at"]
+                if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at):
+                    raise ValueError(f"at が数ではありません: {at!r}")
+            except Exception as e:  # noqa: BLE001  壊れた JSON、Content-Length がない、at がない、など
+                self.send_json(400, {"error": str(e)})
+                return
+            at = min(max(at, 0.0), p.video_info["duration"])
+            try:
+                with clip_lock:
+                    clip, base = make_clip(p, "at", at)
+            except (OSError, subprocess.CalledProcessError) as e:
+                self.send_json(500, {"error": f"プレビューを作れませんでした: {e}"})
+                return
+            try:
+                text = words_near(p, transcribe.load(p), at)
+            except ValueError:  # 別に動かしている confcut transcribe が、ちょうど書いている途中など
+                text = []
+            self.send_json(200, {"clip": clip, "base": base, "text": text})
 
         def log_message(self, fmt, *args):
             pass

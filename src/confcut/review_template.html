@@ -19,6 +19,10 @@
   main { max-width:1500px; margin:0 auto; padding:16px; display:grid; gap:16px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
   .card.off { opacity:.5; }
+  .card.provisional { border:2px dashed var(--warn); }
+  .badge { font-size:12px; font-weight:600; color:var(--warn); border:1px solid var(--warn); border-radius:999px; padding:0 8px; }
+  .badge.done { color:var(--accent); border-color:var(--accent); }
+  .why { color:var(--muted); font-size:12px; margin-top:4px; }
   .head { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; }
   .id { font-family:ui-monospace, monospace; color:var(--muted); }
   .title { font-weight:600; font-size:15px; }
@@ -33,7 +37,12 @@
   .ctl input { font:inherit; font-weight:600; width:8.2em; font-variant-numeric:tabular-nums; background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:2px 6px; }
   .ctl .pos { font-variant-numeric:tabular-nums; color:var(--muted); min-width:9em; }
   canvas.tl { width:100%; height:132px; display:block; border-radius:6px; background:var(--lane); cursor:crosshair; touch-action:none; }
-  .zoom { display:flex; gap:6px; align-items:center; font-size:12px; color:var(--muted); margin-top:4px; }
+  .loading video, .loading canvas.tl { opacity:.35; }
+  canvas.ov { width:100%; height:56px; display:block; border-radius:6px; background:var(--lane); cursor:pointer; margin-top:4px; }
+  details.far { margin-top:6px; font-size:12px; color:var(--muted); }
+  details.far summary { cursor:pointer; }
+  .note { color:var(--warn); font-size:12px; }
+  .zoom { flex-wrap:wrap; display:flex; gap:6px; align-items:center; font-size:12px; color:var(--muted); margin-top:4px; }
 </style>
 </head>
 <body>
@@ -43,6 +52,7 @@
     <kbd>Space</kbd> 再生/停止 · <kbd>←</kbd><kbd>→</kbd> 1フレーム · <kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> 1秒 ·
     <kbd>I</kbd> 開始に設定 · <kbd>O</kbd> 終了に設定 · <kbd>Z</kbd> 切り位置へ · ホイールでズーム、Shift+ホイールで移動、赤線はドラッグ可
   </span>
+  <button id="pending" hidden title="切り位置を決めていない次のセッションへ"></button>
   <span class="meta" id="status"></span>
   <button id="save" title="サーバーに保存できないときの予備">JSON をダウンロード</button>
 </header>
@@ -53,6 +63,8 @@ const REC0 = __REC0__;
 const TITLE = __TITLE__;
 const FPS = __FPS_NUM__ / __FPS_DEN__;
 const PEAK_HZ = 100;
+const WIN = __WINDOW__;  // プレビューは中心の前後 WIN 秒
+const OVERVIEW = __OVERVIEW__;  // 録画全体の長さ、1秒ごとの音量（dB）、登壇中と判定した区間
 document.title = `${TITLE} 切り出し確認`;
 document.getElementById("title").textContent = document.title;
 let version = null;  // 読み込んだ segments_final.json の版。保存のときに If-Match で送り、食い違えばサーバーが断る
@@ -65,24 +77,32 @@ const loadLatest = async () => {
   const byId = new Map((latest.segments || []).map(x => [x.id, x]));
   DATA.forEach(s => {
     const sv = byId.get(s.id);
-    s.saved = sv ? { start: sv.start, end: sv.end, autoStart: sv.autoStart, autoEnd: sv.autoEnd } : null;
+    s.saved = sv ? { start: sv.start, end: sv.end, autoStart: sv.autoStart, autoEnd: sv.autoEnd, provisional: sv.provisional } : null;
     s.skipped = latest.segments != null && !sv;
   });
   version = latest.version;
 };
-// segments_final.json の内容を id ごとに引き継ぐ。自動値が変わった項目は、手で直していなければ新しい自動値を使う
+// segments_final.json の内容を id ごとに引き継ぐ。自動値が変わった項目は、手で直していなければ新しい自動値を使う。
+// s.provisional は、自動で見つからず、タイムテーブルの位置に仮置きしたセッション。人が「書き出す」に印を付けるまでは
+// 「仮置きのまま」で、書き出されない。このあいだも provisional: true を付けて保存し、途中まで直した位置を失わないようにする
 const initState = () => DATA.map(s => {
-  const st = { id: s.id, start: s.start, end: s.end, enabled: !s.skipped, autoStart: s.start, autoEnd: s.end };
+  const st = { id: s.id, start: s.start, end: s.end, autoStart: s.start, autoEnd: s.end,
+    enabled: s.provisional ? !!s.saved && !s.saved.provisional : !s.skipped, follow: { start: false, end: false } };
   const sv = s.saved;
   if (!sv) return st;
   // 半フレーム未満の差は同じ位置とみなす（以前の版は「自動値に戻す」でもフレームに丸めて保存していた）
   const same = (a, b) => a != null && b != null && Math.abs(a - b) < 0.5 / FPS;
+  // 決めて保存した区間を、あとの segment が見つけられなかったとき。st にあるのは仮置きの位置なので、差しかえずに保存した方を使う
+  if (s.provisional && !sv.provisional) return { ...st, start: sv.start, end: sv.end };
   const pick = (k, auto) => (sv[auto] != null && !same(sv[auto], st[auto]) && same(sv[k], sv[auto])) ? st[k] : sv[k];
   return { ...st, start: pick("start", "autoStart"), end: pick("end", "autoEnd") };
 });
 let state = [];
+// 仮置きから人が決めた区間には autoStart / autoEnd を付けない（付けると、あとで仮置きの位置が変わったときに一緒に動いてしまう）
 const payload = () => DATA.map((s, i) => ({ id: s.id, title: s.title, speaker: s.speaker, start: state[i].start, end: state[i].end,
-  start_clock: clock(state[i].start), end_clock: clock(state[i].end), autoStart: s.start, autoEnd: s.end })).filter((_, i) => state[i].enabled);
+  start_clock: clock(state[i].start), end_clock: clock(state[i].end),
+  ...(s.provisional && state[i].enabled ? {} : { autoStart: s.start, autoEnd: s.end }),
+  ...(s.provisional && !state[i].enabled ? { provisional: true } : {}) })).filter((_, i) => state[i].enabled || DATA[i].provisional);
 const status = document.getElementById("status");
 const CANT_SAVE = "保存できませんでした（confcut review で開いていますか？）右のボタンで JSON をダウンロードできます";
 let saveTimer = null;
@@ -150,47 +170,98 @@ const el = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag)
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 let activeSide = null;
+const overviews = [];  // 見取り図の描き直し（どのセッションを動かしても、全部の見取り図に出る）
+const drawOverviews = () => overviews.forEach(f => f());
 
 function side(s, st, which, card) {
-  const base = s[`clip_${which}_base`];
-  const clipName = s[`clip_${which}`].replace(/\.mp4$/, "");
-  const video = el("video", { src: s[`clip_${which}`], preload: "auto", muted: false });
+  // 今開いているプレビュー（離れた位置へ動くと差しかわる）
+  let base = 0, strip = null, peaks = null, words = [];
+  const video = el("video", { preload: "auto", muted: false });
   // フレーム n を表示する。境界ちょうどだとどちらのフレームが出るか曖昧なので、少し内側に止める
   const seekFrame = n => { video.currentTime = Math.min(Math.max((n + 0.3) / FPS - base, 0), span()); };
   const playheadFrame = () => headFrame(base + video.currentTime);
-  video.addEventListener("loadedmetadata", () => { seekFrame(cutFrame(st[which])); draw(); });
   const canvas = el("canvas", { className: "tl" });
   const ctx = canvas.getContext("2d");
-  const strip = new Image(); strip.src = `${clipName}_strip.jpg`; strip.onload = () => draw();
-  let peaks = null;
-  fetch(`${clipName}_peaks.json`).then(r => r.json()).then(p => { peaks = p; draw(); });
-  const words = s[`text_${which}`];
 
-  const span = () => video.duration || 60;
+  const span = () => video.duration || Math.min(2 * WIN, OVERVIEW.duration - base);
   // 表示範囲（クリップ内秒）
-  let view = { from: 0, to: 60 };
-  const fitView = () => { const c = st[which] - base; view = { from: Math.max(0, c - 15), to: Math.min(span(), c + 15) }; };
-  fitView();
-  video.addEventListener("loadedmetadata", () => { fitView(); updateNote(); draw(); });
+  let view = { from: 0, to: 2 * WIN };
+  // 録画内の abs 秒の前後 half 秒を表示する
+  const fitView = (abs = st[which], half = 15) => {
+    const c = Math.min(Math.max(abs - base, 0), span());
+    view = { from: Math.max(0, c - half), to: Math.min(span(), c + half) };
+  };
+  const inClip = abs => abs >= base - 0.5 / FPS && abs <= base + span() + 0.5 / FPS;
+
+  let target = st[which];  // プレビューを開いたら最初に見せる位置
+  function openClip(clip, clipBase, text) {
+    base = clipBase; words = text; peaks = null;
+    const name = clip.replace(/\.mp4$/, "");
+    const img = strip = new Image(); img.src = `${name}_strip.jpg`; img.onload = () => draw();
+    fetch(`${name}_peaks.json`).then(r => r.json()).then(p => { if (strip === img) { peaks = p; draw(); } });
+    video.src = clip;
+  }
+  let opened = () => {};
+  video.addEventListener("loadedmetadata", () => { seekFrame(cutFrame(target)); fitView(target); updateNote(); draw(); drawOverviews(); opened(true); });
+  video.addEventListener("error", () => { message = "プレビューの動画を読めませんでした"; updateNote(); opened(false); });
+
+  // 録画内の abs 秒へ動く。今のプレビューの外なら、そこを中心にしたプレビューをサーバーに作ってもらう。動けたら true
+  let asked = 0;
+  async function goTo(abs) {
+    abs = Math.min(Math.max(abs, 0), OVERVIEW.duration);
+    const mine = ++asked;  // 続けて押されたら、最後に頼んだ所だけを開く
+    if (inClip(abs)) {
+      wrap.classList.remove("loading"); message = "";
+      target = abs;
+      seekFrame(cutFrame(abs));
+      const t = abs - base;
+      if (t < view.from || t > view.to) fitView(abs, (view.to - view.from) / 2);  // 見えていれば、ズームはそのまま
+      updateNote(); draw(); drawOverviews();
+      return true;
+    }
+    video.pause();
+    wrap.classList.add("loading");
+    message = `${clock(abs, false)} 付近のプレビューを作っています…`; updateNote();
+    try {
+      const r = await fetch("clip", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ at: abs }) });
+      const got = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(got.error || r.status);
+      if (mine !== asked) return false;
+      target = abs; message = "";
+      const ok = await new Promise(done => { opened = done; openClip(got.clip, got.base, got.text); });
+      return ok && mine === asked;
+    } catch (e) {
+      if (mine === asked) { message = `プレビューを作れませんでした（${e.message}）confcut review で開いているか確かめてください`; updateNote(); }
+      return false;
+    } finally {
+      if (mine === asked) wrap.classList.remove("loading");
+    }
+  }
 
   const val = el("input", { title: "HH:MM:SS.ff で直接入力（Enter）" });
   const pos = el("span", { className: "pos" });
-  const note = el("span", { className: "meta" });
+  const note = el("div", { className: "note" });
+  let message = "";
   val.addEventListener("change", () => {
     const t = parseClock(val.value);
     if (t === null) { render(); return; }
-    setCut(frameSec(cutFrame(t)));
+    setCut(Math.min(Math.max(frameSec(cutFrame(t)), 0), OVERVIEW.duration));
+    if (!inClip(st[which])) goTo(st[which]);
   });
 
   // absSec はフレーム時刻（frameSec）か自動値。ここでは丸めない
   function setCut(absSec) {
     st[which] = absSec;
-    persist(); render();
+    st.follow[which] = false;
+    card.moved(which);
+    persist(); render(); drawOverviews();
   }
-  // 切り位置がプレビューの外にあれば知らせる（開いた時点で、review 起動後に大きく動かした位置を読み込んだときも）
+  // 切り位置がプレビューの外にあるとき（離れた位置を見ているとき）などに知らせる
   function updateNote() {
-    const off = st[which] - base;
-    note.textContent = off < 0 || off > span() ? "※プレビュー範囲外（confcut review を開き直すとこの位置を中心に作り直します）" : "";
+    const name = which === "start" ? "開始" : "終了";
+    note.textContent = message || [
+      st.follow[which] ? `${name}は、もう一方に合わせて予定の長さで動かした仮の位置です。確かめて決めてください` : "",
+      inClip(st[which]) ? "" : `${name}の切り位置（${clock(st[which], false)}）は、このプレビューの外です（Z で戻る）`].filter(Boolean).join("。");
   }
   function render() { updateNote(); val.value = clock(st[which]); card.update(); draw(); }
 
@@ -205,8 +276,8 @@ function side(s, st, which, card) {
     const dur = view.to - view.from;
 
     // サムネ帯（1秒ごとの画像を時間軸に合わせて並べる）
-    if (strip.complete && strip.naturalWidth) {
-      const tw = strip.naturalWidth / 60, th = strip.naturalHeight;
+    if (strip && strip.complete && strip.naturalWidth) {
+      const tw = strip.naturalWidth / (2 * WIN), th = strip.naturalHeight;
       const cellW = H.strip * tw / th;
       for (let t = Math.floor(view.from); t < view.to; t++) {
         const px = x(t), pw = Math.max(x(t + 1) - px, 1);
@@ -310,14 +381,14 @@ function side(s, st, which, card) {
     if (t < view.from || t > view.to) { const from = Math.min(Math.max(t - dur / 2, 0), span() - dur); view = { from, to: from + dur }; }
   };
   const api = {
-    wrap,
+    wrap, render, goTo, inClip,
     key(ev) {
       const k = ev.key.toLowerCase();
       if (k === " ") { video.paused ? video.play() : video.pause(); }
       else if (k === "arrowleft") step(ev.shiftKey ? -Math.round(FPS) : -1);
       else if (k === "arrowright") step(ev.shiftKey ? Math.round(FPS) : 1);
       else if ((k === "i" && which === "start") || (k === "o" && which === "end")) setCut(frameSec(playheadFrame()));
-      else if (k === "z") seekFrame(cutFrame(st[which]));
+      else if (k === "z") { goTo(st[which]); return true; }
       else return false;
       keepInView(); draw();
       return true;
@@ -327,19 +398,88 @@ function side(s, st, which, card) {
   const ctl = el("div", { className: "ctl" },
     el("span", { textContent: which === "start" ? "開始" : "終了" }), val,
     el("button", { textContent: "再生位置を" + (which === "start" ? "開始" : "終了") + "に", onclick: () => setCut(frameSec(playheadFrame())) }),
-    el("button", { textContent: "▶ 切り位置から", onclick: () => { video.currentTime = Math.max(0, st[which] - base - (which === "end" ? 3 : 0)); video.play(); } }),
+    el("button", { textContent: "▶ 切り位置から", onclick: async () => {
+      if (!inClip(st[which]) && !await goTo(st[which])) return;
+      video.currentTime = Math.max(0, st[which] - base - (which === "end" ? 3 : 0)); video.play();
+    } }),
     // 自動値は丸めずにそのまま入れる（丸めると「手で直した位置」と区別できなくなる）
-    el("button", { textContent: "自動値に戻す", onclick: () => setCut(s[which]) }),
-    pos, note);
+    el("button", { textContent: s.provisional ? "仮置きの位置に戻す" : "自動値に戻す",
+      onclick: () => { setCut(s[which]); if (!inClip(st[which])) goTo(st[which]); } }),
+    pos);
   const zoom = el("div", { className: "zoom" },
     el("button", { textContent: "全体", onclick: () => { view = { from: 0, to: span() }; draw(); } }),
-    el("button", { textContent: "±15秒", onclick: () => { fitView(); draw(); } }),
-    el("button", { textContent: "±2秒", onclick: () => { const c = st[which] - base; view = { from: Math.max(0, c - 2), to: Math.min(span(), c + 2) }; draw(); } }));
-  wrap.append(video, ctl, canvas, zoom);
+    ...[15, 2].map(half => el("button", { textContent: `±${half}秒`,
+      onclick: async () => { if (!inClip(st[which]) && !await goTo(st[which])) return; fitView(st[which], half); draw(); } })));
+
+  // 離れた位置を探す: 録画の広い範囲の見取り図（音量、登壇中と判定した区間、各セッションの区間）。クリックした所のプレビューを開く
+  const ov = el("canvas", { className: "ov" });
+  const ovc = ov.getContext("2d");
+  let range = null;  // 見取り図の表示範囲（録画内秒）
+  const setRange = (center, half) => {
+    const len = Math.min(2 * half, OVERVIEW.duration), from = Math.min(Math.max(center - half, 0), OVERVIEW.duration - len);
+    range = { from, to: from + len };
+  };
+  setRange(st[which], 1800);
+  const here = () => base + (video.currentTime || 0);
+  let hover = null;
+  function drawOverview() {
+    const w = ov.clientWidth, h = ov.clientHeight, dpr = window.devicePixelRatio || 1;
+    if (!w) return;  // 閉じている
+    if (ov.width !== w * dpr) { ov.width = w * dpr; ov.height = h * dpr; }
+    ovc.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ovc.clearRect(0, 0, w, h);
+    const x = t => (t - range.from) / (range.to - range.from) * w, bar = (a, b, y, hh) => ovc.fillRect(x(a), y, Math.max(x(b) - x(a), 1), hh);
+    ovc.fillStyle = css("--keep");
+    OVERVIEW.runs.forEach(([a, b]) => bar(a, b, 0, h));
+    ovc.fillStyle = css("--wave");
+    for (let px = 0; px < w; px++) {
+      const a = Math.floor(range.from + px / w * (range.to - range.from)), b = Math.max(a + 1, Math.floor(range.from + (px + 1) / w * (range.to - range.from)));
+      let m = -90; for (let i = a; i < b && i < OVERVIEW.rms.length; i++) m = Math.max(m, OVERVIEW.rms[i]);
+      const amp = Math.max(0, (m + 60) / 60) * 26;  // -60dB から 0dB
+      ovc.fillRect(px, 38 - amp, 1, amp);
+    }
+    ovc.font = "10px ui-monospace, monospace"; ovc.textBaseline = "middle";
+    DATA.forEach((o, i) => {
+      const a = x(state[i].start), b = x(state[i].end);
+      if (b < 0 || a > w) return;
+      const own = o.id === s.id;
+      ovc.fillStyle = own ? css("--cut") : state[i].enabled ? "rgba(127,127,127,.55)" : "rgba(127,127,127,.25)";
+      ovc.fillRect(a, 41, Math.max(b - a - 1, 1), 14);
+      ovc.save(); ovc.beginPath(); ovc.rect(a, 41, Math.max(b - a - 2, 0), 14); ovc.clip();
+      ovc.fillStyle = own ? "#fff" : css("--fg"); ovc.fillText(o.id, Math.max(a, 0) + 3, 48.5); ovc.restore();
+    });
+    // 今のプレビューの範囲と再生位置、マウスの位置の時刻
+    ovc.strokeStyle = css("--head"); ovc.strokeRect(x(base) + .5, .5, Math.max(x(base + span()) - x(base), 3), 39);
+    ovc.fillStyle = css("--head"); ovc.fillRect(x(here()), 0, 1.5, 40);
+    if (hover !== null) {
+      ovc.fillRect(hover, 0, 1, h);
+      const label = clock(range.from + hover / w * (range.to - range.from), false);
+      ovc.fillText(label, Math.min(hover + 4, w - 54), 7);
+    }
+  }
+  overviews.push(drawOverview);
+  ov.addEventListener("pointermove", ev => { hover = ev.clientX - ov.getBoundingClientRect().left; drawOverview(); });
+  ov.addEventListener("pointerleave", () => { hover = null; drawOverview(); });
+  ov.addEventListener("click", ev => {
+    const r = ov.getBoundingClientRect();
+    goTo(range.from + (ev.clientX - r.left) / r.width * (range.to - range.from));
+  });
+  const moveBtn = (label, sec) => el("button", { textContent: label, onclick: () => goTo(here() + sec) });
+  const rangeBtn = (label, half) => el("button", { textContent: label, onclick: () => { setRange(here(), half); drawOverview(); } });
+  const far = el("details", { className: "far", open: !!s.provisional },
+    el("summary", { textContent: "離れた位置を探す" }),
+    el("div", { className: "zoom" }, "プレビューを動かす", moveBtn("−5分", -300), moveBtn("−1分", -60), moveBtn("+1分", 60), moveBtn("+5分", 300),
+      "見取り図", rangeBtn("±10分", 600), rangeBtn("±30分", 1800), rangeBtn("録画全体", OVERVIEW.duration)),
+    ov);
+  far.addEventListener("toggle", drawOverview);
+  new ResizeObserver(drawOverview).observe(ov);
+
+  wrap.append(video, ctl, note, canvas, zoom, far);
   wrap.addEventListener("click", activate);
   new ResizeObserver(draw).observe(canvas);
-  render();
-  return wrap;
+  openClip(s[`clip_${which}`], s[`clip_${which}_base`], s[`text_${which}`]);
+  fitView();
+  return api;
 }
 
 document.addEventListener("keydown", ev => {
@@ -347,35 +487,85 @@ document.addEventListener("keydown", ev => {
   if (activeSide.key(ev)) ev.preventDefault();
 });
 
+// 仮置きの位置をどう決めたか
+const placedNote = s => {
+  if (s.outside) return `自動で見つからず、予定（${s.planned_clock}）は録画の範囲の外です。録画の端に置いています。`;
+  const m = Math.round(Math.abs(s.delay) / 60);
+  return `自動で見つからなかったので、予定（${s.planned_clock}）` + (m ? `から、近くのセッションに合わせて約${m}分${s.delay > 0 ? "遅い" : "早い"}位置に置きました。` : "の位置に置きました。");
+};
+const cards = [];
+// 決めていない仮置きの数。押すと、画面の上から見て次のものへ動く
+const pendingBtn = document.getElementById("pending");
+const isPending = (s, i) => s.provisional && !state[i].enabled;
+const showPending = () => {
+  const n = DATA.filter(isPending).length;
+  pendingBtn.hidden = !n;
+  pendingBtn.textContent = `仮置き ${n} 件 ↓`;
+};
+pendingBtn.onclick = () => {
+  const todo = cards.filter((_, i) => isPending(DATA[i], i));
+  const top = document.querySelector("header").offsetHeight + 8;
+  const next = todo.find(c => c.getBoundingClientRect().top > top + 4) || todo[0];
+  if (next) window.scrollTo({ top: window.scrollY + next.getBoundingClientRect().top - top, behavior: "smooth" });
+};
+
 const list = document.getElementById("list");
 const renderList = () => DATA.forEach((s, i) => {
   const st = state[i];
   const card = el("section", { className: "card" });
   const dur = el("span", { className: "dur" });
-  const chk = el("input", { type: "checkbox", checked: st.enabled, onchange: () => { st.enabled = chk.checked; persist(); card.update(); } });
+  const badge = el("span", { className: "badge", hidden: !s.provisional });
+  const why = el("div", { className: "why", hidden: !s.provisional });
+  const sides = {};
+  const chk = el("input", { type: "checkbox", checked: st.enabled, onchange: () => {
+    st.enabled = chk.checked; persist(); card.update(); showPending(); drawOverviews();
+  } });
+  // 仮置きの片方を決めたら、まだ触っていないもう一方も予定の長さのまま付いて動く（離れた所に取り残さない）
+  card.moved = which => {
+    const other = which === "start" ? "end" : "start";
+    if (!s.provisional || st.enabled || !(st.follow[other] || st[other] === s[other])) return;
+    const to = frameSec(cutFrame(Math.min(Math.max(s[other] + st[which] - s[which], 0), OVERVIEW.duration)));
+    st.follow[other] = st[which] !== s[which];
+    st[other] = st.follow[other] ? to : s[other];
+    sides[other].render();
+    if (!sides[other].inClip(st[other])) sides[other].goTo(st[other]);
+  };
   card.update = () => {
     const min = (st.end - st.start) / 60;
-    dur.textContent = `${min.toFixed(1)}分`;
+    dur.textContent = min > 0 ? `${min.toFixed(1)}分` : "終了が開始より前です";
     // 予定の長さ（タイムテーブルの枠から計算）から大きく外れたら色を変える
     const exp = s.expected_min;
     dur.title = exp ? `予定 約${exp.toFixed(0)}分` : "";
-    dur.classList.toggle("warn", !!exp && (min < exp * 0.5 || min > exp * 1.25));
-    card.classList.toggle("off", !st.enabled);
+    dur.classList.toggle("warn", min <= 0 || (!!exp && (min < exp * 0.5 || min > exp * 1.25)));
+    card.classList.toggle("off", !st.enabled && !s.provisional);
+    card.classList.toggle("provisional", !!s.provisional && !st.enabled);
+    badge.textContent = st.enabled ? "位置を決めました" : "仮置き（書き出されません）";
+    badge.classList.toggle("done", st.enabled);
+    if (s.provisional) why.textContent = (st.enabled ? "" : "切り位置を決めて「書き出す」に印を付けると、書き出されるようになります。") + placedNote(s);
   };
   card.append(
     el("div", { className: "head" },
       el("label", {}, chk, " 書き出す"),
       el("span", { className: "id", textContent: s.id }),
       el("span", { className: "title", textContent: s.title }),
-      el("span", { className: "meta", textContent: s.speaker }), dur),
-    el("div", { className: "pair" }, side(s, st, "start", card), side(s, st, "end", card)));
+      el("span", { className: "meta", textContent: s.speaker }), dur, badge),
+    why, el("div", { className: "pair" }));
+  sides.start = side(s, st, "start", card);
+  sides.end = side(s, st, "end", card);
+  card.lastChild.append(sides.start.wrap, sides.end.wrap);
   list.append(card);
+  cards.push(card);
+  for (const which of ["start", "end"]) {
+    sides[which].render();
+    // review を起動したあとに大きく動かした位置を読み込んだとき（再読み込みなど）は、そこのプレビューに差しかえる
+    if (!sides[which].inClip(st[which])) sides[which].goTo(st[which]);
+  }
 });
 
 loadLatest().catch(e => {
   // サーバーなしで開いたときや、segments_final.json が壊れているときなど。埋め込みの値で表示だけはして、保存はしない
   stop(`保存されている内容を読めませんでした（${e.message}）。表示は confcut review を起動した時点の内容で、この画面からは保存しません`);
-}).finally(() => { state = initState(); renderList(); });
+}).finally(() => { state = initState(); renderList(); showPending(); drawOverviews(); });
 
 document.getElementById("save").onclick = () => {
   if (state.length !== DATA.length) return;  // まだ読み込み中

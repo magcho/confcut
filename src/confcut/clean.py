@@ -154,7 +154,8 @@ def pins(p):
             note = "（event.json を整形し直します）" if reformat else ""
             todo.append((f'event.json の audio.offset: "auto" → {offset}（audio/sync.json で測った値）{note}',
                          lambda: set_audio_offset(event, offset)))
-    if not p.final_json.exists() and p.segments_json.exists():
+    # 1つも見つかっていない（空の）ときは残すものがない。空のまま固定すると、あとで見つかっても「書き出さない」扱いになる
+    if not p.final_json.exists() and p.segments_json.exists() and json.loads(p.segments_json.read_text()):
         todo.append((f"{p.segments_json.name} の区間を {p.final_json.name} として残す（確認画面で一度も保存していないため）。"
                      f"これからは {p.final_json.name} が書き出しに使われ、`confcut segment` をやり直しても書き出しは変わりません",
                      lambda: pin_segments(p)))

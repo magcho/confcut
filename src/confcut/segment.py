@@ -94,7 +94,7 @@ def otsu(d):
     return best_thr
 
 
-def talk_runs(p):
+def talk_runs(p, quiet=False):
     """登壇レイアウトが続く区間 [(開始, 終了), ...]"""
     if not p.cfg["layout"]["enabled"]:
         return [(0.0, p.video_info["duration"])]
@@ -120,11 +120,17 @@ def talk_runs(p):
     if start is not None:
         runs.append((float(start), float(ts[-1])))
     runs = [r for r in runs if r[1] - r[0] >= p.cfg["layout"]["min_run_sec"]]
-    print(f"しきい値 {thr:.1f} で登壇中の区間 {len(runs)} 個")
+    if not quiet:
+        print(f"しきい値 {thr:.1f} で登壇中の区間 {len(runs)} 個")
     return runs
 
 
 def main(p):
+    if not p.cfg["caption"]["enabled"]:
+        p.segments_json.write_text("[]")
+        print(f"caption.enabled が false なので、自動検出はしません。全 {len(p.talks)} セッションを、"
+              "`confcut review` の確認画面にタイムテーブルの位置で仮置きします。")
+        return
     if not p.cfg["caption"]["crop"]:
         raise SystemExit("event.json の caption.crop を設定してください（`confcut calibrate` で位置を確認できます）。")
     label = Labeler(p)
@@ -201,4 +207,6 @@ def main(p):
         print(f'{s["id"]:8} {s["start_clock"]}-{s["end_clock"]} ({s["duration_min"]:5.1f}分) {s["title"][:30]}{warn}')
     missing = [t["id"] for t in p.talks if t["id"] not in found]
     print("見つからなかったセッション:", missing or "なし")
+    if missing:
+        print("  確認画面（confcut review）にタイムテーブルの位置で仮置きして出すので、そこで切り位置を決められます。")
     print(f"→ {p.segments_json.name}")

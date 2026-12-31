@@ -2,11 +2,15 @@ import errno
 import http.client
 import io
 import json
+import re
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
+import wave
+from pathlib import Path
 
 import pytest
 
@@ -302,3 +306,128 @@ def test_build_without_wav_says_to_prepare(project):
     (project.segments_json).write_text("[]")
     with pytest.raises(SystemExit, match="confcut prepare"):
         review.build(project)
+
+
+# --- 見つからなかったセッションの仮置きと、離れた位置のプレビュー ---
+
+
+@pytest.fixture
+def analyzed(project, monkeypatch):
+    """s01 だけ見つかったプロジェクト。ffmpeg は動かさず、呼ばれたコマンドを ran に記録する"""
+    project.__dict__["video_info"] = {"width": 1920, "height": 1080, "fps_num": 30000, "fps_den": 1001,
+                                      "fps": 30000 / 1001, "duration": 8 * 3600.0}
+    project.segments_json.write_text(json.dumps([{"id": "s01", "title": "a", "speaker": "", "start": 2500.0, "end": 3700.0}]))
+    project.wav16k.parent.mkdir(parents=True)
+    with wave.open(str(project.wav16k), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\0\x10" * 16000 * 100)  # 100 秒ぶん（それより後ろのプレビューは波形なし）
+    project.ran = []
+
+    def fake_run(cmd, **kw):
+        project.ran.append(cmd)
+        Path(cmd[-1]).write_bytes(b"x")
+
+    monkeypatch.setattr(review, "run", fake_run)
+    return project
+
+
+def page_data(p):
+    html = (p.review_dir / "index.html").read_text()
+    assert "__" not in re.sub(r"[\"'].*?[\"']", "", html)  # 置き場所が残っていない
+    return {k: json.loads(re.search(rf"^const {k} = (.*?);(?:  //.*)?$", html, re.M)[1]) for k in ("DATA", "OVERVIEW", "WIN")}
+
+
+def test_every_timetable_session_is_on_the_review_page(analyzed, capsys):
+    review.build(analyzed)
+    data = page_data(analyzed)["DATA"]
+    assert sorted(s["id"] for s in data) == sorted(t["id"] for t in analyzed.talks)
+    assert [s["start"] for s in data] == sorted(s["start"] for s in data)
+    assert [s["id"] for s in data if not s.get("provisional")] == ["s01"]
+    for s in data:
+        for which in ("start", "end"):
+            assert (analyzed.review_dir / s[f"clip_{which}"]).exists()
+    assert "仮置きしました" in capsys.readouterr().out
+    assert [s["id"] for s in analyzed.load_segments()[0]] == ["s01"]  # segments.json は見つかったものだけのまま
+
+
+def test_review_page_opens_with_nothing_detected(analyzed):
+    analyzed.segments_json.write_text("[]")
+    review.build(analyzed)
+    assert all(s["provisional"] for s in page_data(analyzed)["DATA"])
+
+
+def test_saved_session_that_detection_lost_stays_on_the_page(analyzed, capsys):
+    """前に見つけて保存したセッションを、あとの segment が見つけられなくても、画面から（次の保存で）消えない"""
+    analyzed.final_json.write_text(json.dumps([{"id": "s02", "start": 5000.0, "end": 6000.0}, {"id": "old", "start": 1, "end": 2}]))
+    review.build(analyzed)
+    s02 = next(s for s in page_data(analyzed)["DATA"] if s["id"] == "s02")
+    assert (s02["saved"]["start"], s02["saved"]["end"], s02["saved"]["provisional"]) == (5000.0, 6000.0, None)
+    assert abs(s02["clip_start_base"] - 4970) < 0.1  # プレビューは仮置きの位置ではなく、保存した位置
+    assert "タイムテーブルにないセッションがあります: ['old']" in capsys.readouterr().out
+
+
+def test_overview_has_volume_and_talk_runs(analyzed):
+    analyzed.rms_json.write_text("[-90.0, -20.4, -21.6]")
+    analyzed.layout_json.write_text(json.dumps([[t, 1.0 if t < 600 else 30.0] for t in range(0, 1200, 2)]))
+    review.build(analyzed)
+    page = page_data(analyzed)
+    assert page["OVERVIEW"]["rms"] == [-90, -20, -22] and page["OVERVIEW"]["duration"] == 8 * 3600
+    assert len(page["OVERVIEW"]["runs"]) == 1 and page["WIN"] == 30
+
+
+@pytest.fixture
+def clip_server(analyzed, review_server):
+    return review_server  # 同じ project を配信する
+
+
+def test_clip_far_from_the_cut(clip_server):
+    p = clip_server.project
+    p.transcript_dir.mkdir()
+    (p.transcript_dir / "chunk_000.json").write_text(json.dumps([
+        {"start": 9000, "end": 9010, "text": "近い"}, {"start": 9100, "end": 9110, "text": "遠い"}]))
+    status, body = clip_server.request("POST", "/clip", {"at": 9000})
+    got = json.loads(body)
+    assert status == 200
+    assert 8969.9 < got["base"] <= 8970 and [x["text"] for x in got["text"]] == ["近い"]
+    assert (p.review_dir / got["clip"]).exists()
+    n = len(p.ran)
+    assert json.loads(clip_server.request("POST", "/clip", {"at": 9000})[1]) == got
+    assert len(p.ran) == n  # 2 回目は使い回す
+    assert not [f for f in (p.review_dir / "clips").iterdir() if ".part" in f.name]
+
+
+@pytest.mark.parametrize(("at", "base"), [(-50, 0), (10**9, 8 * 3600 - 30)])
+def test_clip_is_kept_inside_the_recording(clip_server, at, base):
+    got = json.loads(clip_server.request("POST", "/clip", {"at": at})[1])
+    assert abs(got["base"] - base) < 0.1
+
+
+@pytest.mark.parametrize("body", [{}, [], {"at": "10"}, {"at": None}, {"at": True}, b'{"at": NaN}', b"{"])
+def test_clip_rejects_bad_requests(clip_server, body):
+    assert clip_server.request("POST", "/clip", body)[0] == 400
+    assert clip_server.project.ran == []
+
+
+def test_clip_only_accepts_json(clip_server):
+    """別のサイトのページは、許可なしには JSON を送れない。ほかの形で送られても動画を作らない"""
+    assert clip_server.request("POST", "/clip", {"at": 10}, headers={"Content-Type": "text/plain"})[0] == 415
+    assert clip_server.project.ran == []
+
+
+def test_failed_clip_is_reported_and_not_reused(clip_server, monkeypatch):
+    def broken(cmd, **kw):
+        Path(cmd[-1]).write_bytes(b"half")
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(review, "run", broken)
+    status, body = clip_server.request("POST", "/clip", {"at": 9000})
+    assert status == 500 and "プレビューを作れませんでした" in json.loads(body)["error"]
+    assert not list((clip_server.project.review_dir / "clips").glob("at_f*[0-9].mp4"))  # 書きかけを完成品として残さない
+
+
+def test_undecided_placement_can_be_saved_and_read_back(review_server):
+    segs = [SEGS[0], {**SEGS[1], "provisional": True}]
+    assert review_server.save(segs)[0] == 204
+    assert review_server.latest()["segments"] == segs

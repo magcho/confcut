@@ -76,3 +76,25 @@ def test_layout_ref_time(project):
 
 def test_crop_filter():
     assert layout.crop_filter([340, 620, 1550, 420]).startswith("crop=340:620:1550:420,scale=")
+
+
+def test_caption_disabled_skips_detection(project, capsys):
+    """テロップのない配信では、layout.crop も caption.crop もなしで analyze が最後まで進む"""
+    project.cfg["caption"] |= {"enabled": False, "crop": None}
+    project.cfg["layout"]["crop"] = None
+    layout.main(project)
+    segment.main(project)
+    assert json.loads(project.segments_json.read_text()) == []
+    assert not project.layout_json.exists()
+    assert "全 8 セッション" in capsys.readouterr().out
+
+
+def test_missing_sessions_are_announced(project, monkeypatch, capsys):
+    """見つからなかったセッションは segments.json に書かず、確認画面に仮置きすると知らせる"""
+    project.cfg["layout"]["enabled"] = False
+    project.__dict__["video_info"] = {"duration": 4000.0}
+    monkeypatch.setattr(segment.Labeler, "__call__", lambda self, t: "s01" if 2400 <= t < 3600 else None)
+    segment.main(project)
+    assert [s["id"] for s in json.loads(project.segments_json.read_text())] == ["s01"]
+    out = capsys.readouterr().out
+    assert "見つからなかったセッション: ['opening', 's02'," in out and "仮置き" in out
