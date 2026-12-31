@@ -174,6 +174,20 @@ const parseClock = str => {
 const el = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, attrs); kids.forEach(k => e.append(k)); return e; };
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
+// 離れた位置のプレビューをサーバーに作ってもらう。サーバーは1つずつ作るので、ここでも1つずつ頼む。
+// 待っているあいだに別の位置を頼み直していたら（wanted が false）、頼まずに飛ばす
+let clipQueue = Promise.resolve();
+const askClip = (at, wanted) => {
+  const job = clipQueue.then(async () => {
+    if (!wanted()) return null;
+    const r = await fetch("clip", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ at }) });
+    const got = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(got.error || r.status);
+    return got;
+  });
+  clipQueue = job.catch(() => {});
+  return job;
+};
 let activeSide = null;
 const overviews = [];  // 見取り図の描き直し（どのセッションを動かしても、全部の見取り図に出る）
 const drawOverviews = () => overviews.forEach(f => f());
@@ -231,10 +245,8 @@ function side(s, st, which, card) {
     wrap.classList.add("loading");
     message = `${clock(abs, false)} 付近のプレビューを作っています…`; updateNote();
     try {
-      const r = await fetch("clip", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ at: abs }) });
-      const got = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(got.error || r.status);
-      if (mine !== asked) return false;
+      const got = await askClip(abs, () => mine === asked);
+      if (!got || mine !== asked) return false;
       target = abs; message = "";
       const ok = await new Promise(done => { opened = done; openClip(got.clip, got.base, got.text); });
       return ok && mine === asked;
