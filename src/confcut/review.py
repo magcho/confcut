@@ -113,7 +113,7 @@ def build(p):
 
     for s in segs:
         sv = final.get(s["id"]) if final is not None else None
-        s["saved"] = sv and {k: sv.get(k) for k in ("start", "end", "autoStart", "autoEnd", "provisional")}
+        s["saved"] = sv and {k: sv.get(k) for k in ("start", "end", "autoStart", "autoEnd", "provisional", "follow")}
         s["skipped"] = final is not None and sv is None
         for which in ("start", "end"):
             center = sv[which] if sv else s[which]

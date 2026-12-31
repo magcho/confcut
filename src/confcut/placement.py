@@ -3,7 +3,7 @@
 仮置きは確認画面（review）が使うだけで、segments.json には書かない（segments.json は自動で見つけた区間だけにしておく）。
   1. 予定の位置  セッションの start。なければ、枠（ブロック）の開始から前のセッションの長さを順に足した位置
   2. 押し・巻き  近くの見つかったセッション（最大3つ）が予定から何秒ずれているかの中央値だけずらす
-  3. 前後の区間  タイムテーブルで前後にあるセッションの区間とは重ならないようにする（順番が前後していて入る所がなければ、そのまま）
+  3. 前後の区間  タイムテーブルで前後にあるセッションの区間とは重ならないようにする（入る所がなければそのまま。ずれが大きく違うものは使わない）
   4. 録画の範囲  はみ出す分は切る。範囲の外なら、録画の端に置いて outside を付ける
 あくまで探し始める場所の目安なので、人が決めるまで書き出しには使わない。
 """
@@ -12,6 +12,7 @@ from statistics import median
 from .project import parse_hms
 
 DEFAULT_MINUTES = 20  # 枠の終わりも次の枠もなく、予定の長さが分からないとき
+MAX_GAP_SEC = 1800  # 近くのセッションとのずれの差がこれより大きいものは、別の場所を誤って拾ったとみなし、前後の区間に使わない
 MIN_SEC = 60  # 前後の区間とのすき間や、録画に残る長さがこれより短ければ、入る所がないとみなす
 
 
@@ -43,10 +44,8 @@ def place_missing(p, segs):
     total = p.video_info["duration"]
     delays = {i: s["start"] - planned[i][0] for i, s in found.items()}
     out = []
-    prev_end = 0.0
     for k, tk in enumerate(p.talks):
         if tk["id"] in found:
-            prev_end = found[tk["id"]]["end"]
             continue
         a, b = planned[tk["id"]]
         near = sorted(found, key=lambda i: abs(planned[i][0] - a))[:3]
@@ -57,15 +56,18 @@ def place_missing(p, segs):
             a = 0.0 if b <= 0 else max(0.0, total - (b - a))
             b = min(total, a + (planned[tk["id"]][1] - planned[tk["id"]][0]))
         else:
-            next_start = next((found[t["id"]]["start"] for t in p.talks[k + 1:] if t["id"] in found), total)
+            ok = {i for i in found if abs(delays[i] - delay) <= MAX_GAP_SEC}
+            placed = {s["id"]: s["end"] for s in out if not s["outside"]}
+            prev_end = next((found[t["id"]]["end"] if t["id"] in ok else placed[t["id"]]
+                             for t in reversed(p.talks[:k]) if t["id"] in ok or t["id"] in placed), 0.0)
+            next_start = next((found[t["id"]]["start"] for t in p.talks[k + 1:] if t["id"] in ok), total)
             if next_start - prev_end >= MIN_SEC:
                 length = b - a
                 a = min(max(a, prev_end), next_start - MIN_SEC)
                 b = min(a + length, next_start)
             a, b = max(a, 0.0), min(b, total)
-            prev_end = max(prev_end, b)
         out.append({"id": tk["id"], "title": tk["title"], "speaker": tk.get("speaker", ""),
                     "start": round(a, 1), "end": round(b, 1), "start_clock": p.clock(a), "end_clock": p.clock(b),
-                    "provisional": True, "planned_clock": p.clock(planned[tk["id"]][0]), "delay": round(delay, 1),
+                    "provisional": True, "planned_clock": p.clock(planned[tk["id"]][0]), "shift": round(a - planned[tk["id"]][0], 1),
                     "outside": outside})
     return out

@@ -35,7 +35,7 @@ def test_talks_in_one_block_are_placed_one_after_another(p):
     assert (out["s02"]["start"], out["s02"]["end"]) == (rec("10:10") + 1350, rec("10:55"))
     # lt03 は minutes: 5
     assert (out["lt03"]["start"], out["lt03"]["end"]) == (rec("13:20"), rec("13:25"))
-    assert out["s02"]["planned_clock"] == "10:32:30" and out["s02"]["delay"] == 0
+    assert out["s02"]["planned_clock"] == "10:32:30" and out["s02"]["shift"] == 0
 
 
 def test_found_sessions_are_not_placed(p):
@@ -49,13 +49,15 @@ def test_placed_with_the_delay_of_nearby_sessions(p):
     segs = [seg("s01", rec("10:10") + late, rec("10:30") + late), seg("sp01", rec("11:10") + late, rec("11:20") + late)]
     out = placed(p, segs)
     assert out["s02"]["start"] == rec("10:10") + 1350 + late
-    assert out["s02"]["delay"] == late
+    assert out["s02"]["shift"] == late
 
 
 def test_one_wrong_match_does_not_move_the_others_away(p):
     segs = [seg("opening", rec("10:00"), rec("10:10")), seg("s01", rec("10:10"), rec("10:30")),
             seg("sp01", rec("16:00"), rec("16:05"))]  # sp01 だけ、予定から 5 時間近く離れた所で見つかった
-    assert placed(p, segs)["s02"]["start"] == rec("10:10") + 1350
+    out = placed(p, segs)
+    assert out["s02"]["start"] == rec("10:10") + 1350
+    assert out["lt01"]["start"] == rec("13:00")  # sp01 の後ろのセッションも、sp01 に引きずられない
 
 
 def test_does_not_overlap_neighbours(p):
@@ -63,6 +65,7 @@ def test_does_not_overlap_neighbours(p):
     segs = [seg("s01", rec("10:10"), rec("10:40")), seg("sp01", rec("10:52"), rec("11:00"))]
     s02 = placed(p, segs)["s02"]
     assert (s02["start"], s02["end"]) == (rec("10:40"), rec("10:52"))
+    assert s02["shift"] == 450  # 実際に置いた位置と予定の差（画面の説明に使う）
 
 
 def test_no_room_between_neighbours_falls_back_to_plan(p):

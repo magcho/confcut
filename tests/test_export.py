@@ -377,7 +377,7 @@ def test_undecided_placement_is_not_exported(project, ffmpeg_calls, capsys):
     export.main(project, workers=["x264"])
     assert exported(ffmpeg_calls) == ["s01"]
     out = capsys.readouterr().out
-    assert "書き出さないセッション: ['s02']" in out and "confcut review" in out
+    assert "書き出さないセッション: ['opening', 's02', 'sp01'," in out and "confcut review" in out
 
 
 def test_missing_sessions_are_reported_when_exporting_detected_segments(project, ffmpeg_calls, capsys):
@@ -398,7 +398,22 @@ def test_decided_placement_is_exported_like_any_other(project, ffmpeg_calls, cap
     project.final_json.write_text(json.dumps([{"id": "s02", "title": "b", "start": 300, "end": 400}]))
     export.main(project, workers=["x264"])
     assert exported(ffmpeg_calls) == ["s02"]
-    assert "注意" not in capsys.readouterr().out
+    notice = next(x for x in capsys.readouterr().out.splitlines() if x.startswith("注意"))
+    assert "'opening'" in notice and "'s02'" not in notice
+    assert "'s01'" not in notice  # 自動で見つかっていてここにないのは、人が印を外したもの
+
+
+def test_missing_sessions_are_reported_with_final_from_before(project, ffmpeg_calls, capsys):
+    """仮置きを出さなかった版で保存した segments_final.json には、見つからなかったセッションの跡がない。それも知らせる"""
+    project.final_json.write_text(json.dumps([{"id": "s01", "start": 100, "end": 200}]))
+    export.main(project, workers=["x264"])
+    assert "切り位置をまだ決めていないので書き出さないセッション: ['opening', 'sp01'," in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="切り位置をまだ決めていない"):
+        export.main(project, only=["sp01"], workers=["x264"])
+    project.segments_json.unlink()  # clean のあとは、見つからなかったのか印を外したのか分からないので、ないことだけを知らせる
+    export.main(project, force=True, workers=["x264"])
+    out = capsys.readouterr().out
+    assert "segments_final.json にないので書き出さないセッション: ['opening', 's02'," in out and "まだ決めていない" not in out
 
 
 def test_nothing_to_export_does_not_say_done(project, ffmpeg_calls, capsys):

@@ -285,6 +285,16 @@ def test_empty_segments_are_not_pinned(full):
     assert not (full / "segments_final.json").exists() and not (full / "segments.json").exists()
 
 
+def test_broken_segments_stop_before_deleting(full, capsys):
+    (full / "segments.json").write_text("[{")
+    before = files(full)
+    cli.main(["-C", str(full), "clean"])
+    assert "segments.json を読めない" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="何も消していません"):
+        cli.main(["-C", str(full), "clean", "--yes"])
+    assert files(full) == before
+
+
 def test_clean_keeps_undecided_placements(full):
     final = [SEGS[0], {"id": "lt01", "title": "LT", "start": 9000.0, "end": 9300.0, "provisional": True}]
     (full / "segments_final.json").write_text(json.dumps(final))

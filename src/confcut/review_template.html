@@ -77,11 +77,12 @@ const loadLatest = async () => {
   const byId = new Map((latest.segments || []).map(x => [x.id, x]));
   DATA.forEach(s => {
     const sv = byId.get(s.id);
-    s.saved = sv ? { start: sv.start, end: sv.end, autoStart: sv.autoStart, autoEnd: sv.autoEnd, provisional: sv.provisional } : null;
+    s.saved = sv ? { start: sv.start, end: sv.end, autoStart: sv.autoStart, autoEnd: sv.autoEnd, provisional: sv.provisional, follow: sv.follow } : null;
     s.skipped = latest.segments != null && !sv;
   });
   version = latest.version;
 };
+const nowFound = s => !s.provisional && !!s.saved && !!s.saved.provisional;  // 仮置きのまま保存したあとで、自動で見つかった
 // segments_final.json の内容を id ごとに引き継ぐ。自動値が変わった項目は、手で直していなければ新しい自動値を使う。
 // s.provisional は、自動で見つからず、タイムテーブルの位置に仮置きしたセッション。人が「書き出す」に印を付けるまでは
 // 「仮置きのまま」で、書き出されない。このあいだも provisional: true を付けて保存し、途中まで直した位置を失わないようにする
@@ -89,20 +90,24 @@ const initState = () => DATA.map(s => {
   const st = { id: s.id, start: s.start, end: s.end, autoStart: s.start, autoEnd: s.end,
     enabled: s.provisional ? !!s.saved && !s.saved.provisional : !s.skipped, follow: { start: false, end: false } };
   const sv = s.saved;
-  if (!sv) return st;
+  // 決めないうちに、あとの segment が見つけたときは、途中まで動かした位置ではなく、見つかった位置を使う
+  if (!sv || nowFound(s)) return st;
   // 半フレーム未満の差は同じ位置とみなす（以前の版は「自動値に戻す」でもフレームに丸めて保存していた）
   const same = (a, b) => a != null && b != null && Math.abs(a - b) < 0.5 / FPS;
   // 決めて保存した区間を、あとの segment が見つけられなかったとき。st にあるのは仮置きの位置なので、差しかえずに保存した方を使う
   if (s.provisional && !sv.provisional) return { ...st, start: sv.start, end: sv.end };
   const pick = (k, auto) => (sv[auto] != null && !same(sv[auto], st[auto]) && same(sv[k], sv[auto])) ? st[k] : sv[k];
+  if (sv.follow === "start" || sv.follow === "end") st.follow[sv.follow] = true;
   return { ...st, start: pick("start", "autoStart"), end: pick("end", "autoEnd") };
 });
 let state = [];
+// もう一方に付いて動いただけで、まだ確かめていない側（再読み込みしても分かるように保存する）
+const followed = st => st.follow.start ? { follow: "start" } : st.follow.end ? { follow: "end" } : {};
 // 仮置きから人が決めた区間には autoStart / autoEnd を付けない（付けると、あとで仮置きの位置が変わったときに一緒に動いてしまう）
 const payload = () => DATA.map((s, i) => ({ id: s.id, title: s.title, speaker: s.speaker, start: state[i].start, end: state[i].end,
   start_clock: clock(state[i].start), end_clock: clock(state[i].end),
   ...(s.provisional && state[i].enabled ? {} : { autoStart: s.start, autoEnd: s.end }),
-  ...(s.provisional && !state[i].enabled ? { provisional: true } : {}) })).filter((_, i) => state[i].enabled || DATA[i].provisional);
+  ...(s.provisional && !state[i].enabled ? { provisional: true, ...followed(state[i]) } : {}) })).filter((_, i) => state[i].enabled || DATA[i].provisional);
 const status = document.getElementById("status");
 const CANT_SAVE = "保存できませんでした（confcut review で開いていますか？）右のボタンで JSON をダウンロードできます";
 let saveTimer = null;
@@ -206,10 +211,12 @@ function side(s, st, which, card) {
   video.addEventListener("error", () => { message = "プレビューの動画を読めませんでした"; updateNote(); opened(false); });
 
   // 録画内の abs 秒へ動く。今のプレビューの外なら、そこを中心にしたプレビューをサーバーに作ってもらう。動けたら true
-  let asked = 0;
+  let asked = 0, heading = null;  // heading: 今作ってもらっているプレビューの位置
   async function goTo(abs) {
     abs = Math.min(Math.max(abs, 0), OVERVIEW.duration);
     const mine = ++asked;  // 続けて押されたら、最後に頼んだ所だけを開く
+    heading = null;
+    if (abs < range.from || abs > range.to) setRange(abs, (range.to - range.from) / 2);  // 見取り図も付いていく
     if (inClip(abs)) {
       wrap.classList.remove("loading"); message = "";
       target = abs;
@@ -220,6 +227,7 @@ function side(s, st, which, card) {
       return true;
     }
     video.pause();
+    heading = abs;
     wrap.classList.add("loading");
     message = `${clock(abs, false)} 付近のプレビューを作っています…`; updateNote();
     try {
@@ -234,7 +242,7 @@ function side(s, st, which, card) {
       if (mine === asked) { message = `プレビューを作れませんでした（${e.message}）confcut review で開いているか確かめてください`; updateNote(); }
       return false;
     } finally {
-      if (mine === asked) wrap.classList.remove("loading");
+      if (mine === asked) { wrap.classList.remove("loading"); heading = null; }
     }
   }
 
@@ -420,7 +428,7 @@ function side(s, st, which, card) {
     range = { from, to: from + len };
   };
   setRange(st[which], 1800);
-  const here = () => base + (video.currentTime || 0);
+  const here = () => heading ?? base + (video.currentTime || 0);  // 続けて「+1分」を押したら、その分だけ進むように
   let hover = null;
   function drawOverview() {
     const w = ov.clientWidth, h = ov.clientHeight, dpr = window.devicePixelRatio || 1;
@@ -483,15 +491,15 @@ function side(s, st, which, card) {
 }
 
 document.addEventListener("keydown", ev => {
-  if (!activeSide || ev.target.tagName === "INPUT" || ev.metaKey || ev.ctrlKey) return;
+  if (!activeSide || ["INPUT", "SUMMARY"].includes(ev.target.tagName) || ev.metaKey || ev.ctrlKey) return;
   if (activeSide.key(ev)) ev.preventDefault();
 });
 
 // 仮置きの位置をどう決めたか
 const placedNote = s => {
   if (s.outside) return `自動で見つからず、予定（${s.planned_clock}）は録画の範囲の外です。録画の端に置いています。`;
-  const m = Math.round(Math.abs(s.delay) / 60);
-  return `自動で見つからなかったので、予定（${s.planned_clock}）` + (m ? `から、近くのセッションに合わせて約${m}分${s.delay > 0 ? "遅い" : "早い"}位置に置きました。` : "の位置に置きました。");
+  const m = Math.round(Math.abs(s.shift) / 60);
+  return `自動で見つからなかったので、予定（${s.planned_clock}）` + (m ? `から、近くのセッションに合わせて約${m}分${s.shift > 0 ? "遅い" : "早い"}位置に置きました。` : "の位置に置きました。");
 };
 const cards = [];
 // 決めていない仮置きの数。押すと、画面の上から見て次のものへ動く
@@ -541,7 +549,8 @@ const renderList = () => DATA.forEach((s, i) => {
     card.classList.toggle("provisional", !!s.provisional && !st.enabled);
     badge.textContent = st.enabled ? "位置を決めました" : "仮置き（書き出されません）";
     badge.classList.toggle("done", st.enabled);
-    if (s.provisional) why.textContent = (st.enabled ? "" : "切り位置を決めて「書き出す」に印を付けると、書き出されるようになります。") + placedNote(s);
+    if (s.provisional) why.textContent = st.enabled ? "自動では見つからなかったセッションです。保存した位置で書き出します。"
+      : placedNote(s) + "切り位置を決めて「書き出す」に印を付けると、書き出されるようになります。";
   };
   card.append(
     el("div", { className: "head" },
@@ -565,7 +574,10 @@ const renderList = () => DATA.forEach((s, i) => {
 loadLatest().catch(e => {
   // サーバーなしで開いたときや、segments_final.json が壊れているときなど。埋め込みの値で表示だけはして、保存はしない
   stop(`保存されている内容を読めませんでした（${e.message}）。表示は confcut review を起動した時点の内容で、この画面からは保存しません`);
-}).finally(() => { state = initState(); renderList(); showPending(); drawOverviews(); });
+}).finally(() => {
+  state = initState(); renderList(); showPending(); drawOverviews();
+  if (DATA.some(nowFound)) persist();  // 保存してある方はまだ「書き出さない」扱いなので、画面の表示に合わせる
+});
 
 document.getElementById("save").onclick = () => {
   if (state.length !== DATA.length) return;  // まだ読み込み中
