@@ -13,7 +13,7 @@ DENOISE = "anlmdn=s=0.0002"
 
 @pytest.fixture
 def ffmpeg_calls(project, monkeypatch):
-    """ffmpeg を実行せずにコマンドを記録する。音量は -20 LUFS と測れたことにする"""
+    """ffmpeg を実行せずにコマンドを記録する。音量は -20 LUFS と測れたことにする（ノイズ除去の前に持ち上げなくてよい大きさ）"""
     project.segments_json.write_text(json.dumps([
         {"id": "s01", "title": "a", "start": 100, "end": 200},
         {"id": "s02", "title": "b", "start": 300, "end": 400},
@@ -97,14 +97,28 @@ def deep_filter(monkeypatch):
     monkeypatch.setattr(export.shutil, "which", lambda cmd: DEEP_FILTER if cmd == "deep-filter" else None)
 
 
+def quiet_recording(monkeypatch, momentary):
+    """ノイズ除去の前の計測（モーメンタリ値の並び）だけ、ffmpeg_calls と違う値にする"""
+    run = export.subprocess.run
+
+    def fake_run(cmd, **kw):
+        r = run(cmd, **kw)
+        if cmd[-1] == "-" and cmd[cmd.index("-af") + 1] == "aresample=first_pts=0,ebur128=framelog=info":
+            r.stderr = "".join(f"[Parsed_ebur128_1 @ 0x1] t: {i / 10}  TARGET:-23 LUFS    M:{m:6.1f} S:-120.7     I: -70.0 LUFS\n"
+                               for i, m in enumerate(momentary))
+        return r
+
+    monkeypatch.setattr(export.subprocess, "run", fake_run)
+
+
 def denoise_calls(calls):
-    """(切り出し, deep-filter, 音量の計測, 書き出し) を呼ばれた順に分ける"""
+    """(持ち上げる量の計測, 切り出し, deep-filter, 音量の計測, 書き出し) を呼ばれた順に分ける"""
     kinds = []
     for c in calls:
         if c[0] == DEEP_FILTER:
             kinds.append("deep-filter")
         elif c[-1] == "-":
-            kinds.append("measure")
+            kinds.append("level" if c[c.index("-af") + 1].startswith("aresample=first_pts=0,ebur128=framelog=info") else "measure")
         elif c[-1].endswith(".wav"):
             kinds.append("extract")
         else:
@@ -115,8 +129,8 @@ def denoise_calls(calls):
 def test_denoise_runs_before_highpass_and_gain(project, ffmpeg_calls, deep_filter):
     project.cfg["export"]["denoise"] = {"s01": True}
     export.main(project, only=["s01"], workers=["x264"])
-    assert denoise_calls(ffmpeg_calls) == ["extract", "deep-filter", "measure", "output"]
-    extract, df, measure, output = ffmpeg_calls
+    assert denoise_calls(ffmpeg_calls) == ["level", "extract", "deep-filter", "measure", "output"]
+    _, extract, df, measure, output = ffmpeg_calls
 
     # 区間を 48kHz の WAV に切り出す（先頭を区間の開始にそろえるだけで、ほかのフィルタはかけない）
     assert extract[extract.index("-ss") + 1] == "100.000" and extract[extract.index("-t") + 1] == "100.000"
@@ -142,6 +156,49 @@ def test_denoise_runs_before_highpass_and_gain(project, ffmpeg_calls, deep_filte
     assert not Path(df[5]).parent.exists()
 
 
+def af_of(cmd):
+    return cmd[cmd.index("-af") + 1]
+
+
+def test_denoise_raises_quiet_recording_and_undoes_it(project, ffmpeg_calls, deep_filter, monkeypatch):
+    # deep-filter は約 -70 dBFS より静かな 10ms を無音にし、声が小さいと声まで消すので、持ち上げてからかけて同じだけ戻す
+    quiet_recording(monkeypatch, [-44.0] * 10)
+    project.cfg["export"]["denoise"] = {"s01": True}
+    export.main(project, only=["s01"], workers=["x264"])
+    assert denoise_calls(ffmpeg_calls) == ["level", "extract", "deep-filter", "measure", "output"]
+    level, extract, _, measure, output = ffmpeg_calls
+    # 測るのは、切り出すのと同じ区間・同じ音声
+    assert cut_range(level) == cut_range(extract) == ("100.000", "100.000")
+    assert level[level.index("-map") + 1] == extract[extract.index("-map") + 1] == "0:a:0"
+    assert af_of(extract) == ("aresample=first_pts=0,volume=17.00dB,"
+                              "alimiter=limit=0.8913:attack=2:release=50:level=false:latency=true")
+    # 元の大きさに戻してから、ハイパスと音量の計測に回す
+    assert af_of(measure) == "apad=whole_dur=100.000,volume=-17.00dB,highpass=f=80,ebur128"
+    assert af_of(output).startswith("apad=whole_dur=100.000,volume=-17.00dB,highpass=f=80,volume=4.00dB,alimiter=")
+
+
+def test_denoise_restores_level_without_normalize(project, ffmpeg_calls, deep_filter, monkeypatch):
+    quiet_recording(monkeypatch, [-44.0] * 10)
+    project.cfg["export"] |= {"denoise": {"s01": True}, "normalize": False, "audio_filters": {"s01": DENOISE}}
+    export.main(project, only=["s01"], workers=["x264"])
+    assert af_of(ffmpeg_calls[-1]) == f"apad=whole_dur=100.000,volume=-17.00dB,highpass=f=80,{DENOISE}"
+
+
+@pytest.mark.parametrize("momentary, gain", [
+    ([-44.0] * 100, 17.0),
+    ([-20.0] * 100, 0.0),  # 十分に大きい録音は今までどおり（下げもしない）
+    ([-44.0] * 85 + [-10.0] * 15, 17.0),  # 拍手や動画で一部だけ大きくても、小さい声に合わせる
+    ([-44.0] * 50 + [-75.0] * 50, 17.0),  # 間が多くても、間ではなく声に合わせる
+    ([-44.0] * 40 + [-120.7] * 60, 17.0),  # 完全な無音は数えない
+    ([-80.0] * 100, 30.0),  # 持ち上げるのは 30dB まで
+    ([-120.7] * 100, 0.0),
+    ([], 0.0),
+])
+def test_denoise_gain(momentary, gain):
+    log = "".join(f"t: 1  TARGET:-23 LUFS    M:{m:6.1f} S:-120.7     I: -70.0 LUFS\n" for m in momentary)
+    assert export.denoise_gain(log + "  Integrated loudness:\n    I:         -20.0 LUFS\n") == pytest.approx(gain)
+
+
 def test_denoise_atten_lim_per_session_and_default(project, ffmpeg_calls, deep_filter):
     project.cfg["export"] |= {"denoise": {"s01": {"atten_lim_db": 18}, "s02": True}, "denoise_atten_lim_db": 12}
     export.main(project, workers=["x264"])
@@ -159,7 +216,7 @@ def test_denoise_applies_only_to_its_session(project, ffmpeg_calls, deep_filter)
 def test_denoise_goes_before_audio_filters(project, ffmpeg_calls, deep_filter):
     project.cfg["export"] |= {"denoise": {"s01": True}, "audio_filters": {"s01": DENOISE}}
     export.main(project, only=["s01"], workers=["x264"])
-    measure = ffmpeg_calls[2]
+    measure = ffmpeg_calls[3]
     assert measure[measure.index("-af") + 1] == f"apad=whole_dur=100.000,highpass=f=80,{DENOISE},ebur128"
 
 
@@ -169,7 +226,7 @@ def test_denoise_applies_with_fix_audio(project, ffmpeg_calls, deep_filter):
     seg = project.load_segments()[0][0]
     (project.out_dir / f"{project.out_name(seg)}.mp4").touch()
     export.main(project, only=["s01"], fix_audio=True)
-    assert denoise_calls(ffmpeg_calls) == ["extract", "deep-filter", "measure", "output"]
+    assert denoise_calls(ffmpeg_calls) == ["level", "extract", "deep-filter", "measure", "output"]
     output = ffmpeg_calls[-1]
     assert output[output.index("-c:v") + 1] == "copy"
     assert output[output.index("-map", output.index("-map") + 1) + 1] == "1:a:0"
@@ -185,12 +242,12 @@ def test_denoise_with_external_audio(tmp_path, ffmpeg_calls, deep_filter):
     p.__dict__["audio_offset"] = 1.5
     p.cfg["export"]["denoise"] = {"s01": True}
     export.main(p, only=["s01"], workers=["x264"])
-    extract = ffmpeg_calls[0]
-    # 外部音声（差し替える素材）のほうを切り出してノイズ除去する
-    assert extract[extract.index("-i") + 1] == str(ext)
-    assert extract[extract.index("-ss") + 1] == "101.500"
+    # 外部音声（差し替える素材）のほうを測り、切り出してノイズ除去する
+    for cmd in ffmpeg_calls[:2]:
+        assert cmd[cmd.index("-i") + 1] == str(ext)
+        assert cmd[cmd.index("-ss") + 1] == "101.500"
     # 計測と書き出しは外部音声ではなく、ノイズ除去した WAV を読む
-    for cmd in ffmpeg_calls[2:]:
+    for cmd in ffmpeg_calls[3:]:
         assert str(ext) not in cmd
     output = ffmpeg_calls[-1]
     assert output[output.index("-map", output.index("-map") + 1) + 1] == "1:a:0"
@@ -242,7 +299,7 @@ def test_deep_filter_path_relative_to_project(project, ffmpeg_calls, monkeypatch
     monkeypatch.setattr(export.shutil, "which", lambda cmd: cmd if cmd in (found, "bin/deep-filter") else None)
     project.cfg["export"] |= {"denoise": {"s01": True}, "deep_filter": "bin/deep-filter"}
     export.main(project, only=["s01"], workers=["x264"])
-    assert ffmpeg_calls[1][0] == found
+    assert ffmpeg_calls[2][0] == found
 
 
 def test_denoise_cleans_up_when_deep_filter_fails(project, ffmpeg_calls, deep_filter, monkeypatch):
@@ -294,7 +351,7 @@ def test_denoise_false_is_off(project, ffmpeg_calls, monkeypatch):
 def test_denoise_without_normalize(project, ffmpeg_calls, deep_filter):
     project.cfg["export"] |= {"denoise": {"s01": True}, "normalize": False}
     export.main(project, only=["s01"], workers=["x264"])
-    assert denoise_calls(ffmpeg_calls) == ["extract", "deep-filter", "output"]
+    assert denoise_calls(ffmpeg_calls) == ["level", "extract", "deep-filter", "output"]
     output = ffmpeg_calls[-1]
     assert output[output.index("-af") + 1] == "apad=whole_dur=100.000,highpass=f=80"
 
@@ -309,12 +366,12 @@ def test_denoise_with_split_external_audio(tmp_path, ffmpeg_calls, deep_filter):
     p.__dict__["audio_offset"] = 0.0
     p.cfg["export"]["denoise"] = {"s01": True}
     export.main(p, only=["s01"], workers=["x264"])
-    assert denoise_calls(ffmpeg_calls) == ["extract", "deep-filter", "measure", "output"]
-    extract = ffmpeg_calls[0]
+    assert denoise_calls(ffmpeg_calls) == ["level", "extract", "deep-filter", "measure", "output"]
+    extract = ffmpeg_calls[1]
     # concat で切り出してからノイズ除去し、計測と書き出しはノイズ除去した WAV を読む
     assert extract[extract.index("-f") + 1] == "concat"
     assert extract[extract.index("-ss") + 1] == "100.000"
-    for cmd in ffmpeg_calls[2:]:
+    for cmd in ffmpeg_calls[3:]:
         assert not any(a.endswith("concat.txt") for a in cmd)
 
 

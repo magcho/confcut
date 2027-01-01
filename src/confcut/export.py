@@ -8,7 +8,8 @@
 音声: 外部音声（なければ録画の音声）を 80Hz ハイパス → 区間全体のラウドネスを測って一律ゲイン → リミッター。
   loudnorm は内部で 192kHz 処理になり遅く、ダイナミックモードでは音量が揺れるので使わない。
   export.denoise に書いたセッションだけ、切り出した音声に DeepFilterNet3（外部コマンド deep-filter）をかけてから
-  上の処理に回す。ゲインの前の元の音にかけるほうが自然に聞こえるため。標準ではかけない。
+  上の処理に回す。フィルタやリミッターで変える前の音にかけるほうが自然に聞こえるため。標準ではかけない。
+  DeepFilterNet3 は声が小さいとノイズと取り違えて消すので、その間だけ音を持ち上げ、同じだけ戻す（DENOISE_LUFS）。
 """
 import json
 import math
@@ -20,6 +21,11 @@ import threading
 from pathlib import Path
 
 DENOISE_KEYS = {"atten_lim_db"}
+# DeepFilterNet3 にかける間だけ、声をこの大きさまで持ち上げる（大きい録音は下げない）。
+# deep-filter は平均が約 -70 dBFS より静かな 10ms を処理せずに無音にし、モデルも声が -46 dBFS あたりを切ると
+# 声ごと消すので、小さく録れた録音をそのままかけると、弱い音や語尾から途切れる
+DENOISE_LUFS = -27
+DENOISE_MAX_GAIN = 30
 DEEP_FILTER_HELP = """DeepFilterNet のコマンド deep-filter が見つかりません（export.deep_filter: {cmd!r}）。
   https://github.com/Rikorose/DeepFilterNet/releases から Mac 用のバイナリ
   （例: deep-filter-0.5.6-aarch64-apple-darwin）を落として実行できるようにし、
@@ -50,6 +56,16 @@ def denoise_settings(c):
             continue
         out[sid] = {"atten_lim_db": lim}
     return out
+
+
+def denoise_gain(log):
+    """ebur128 のログから、DeepFilterNet3 にかける間だけ持ち上げる量（dB）を決める。
+    声の大きさは、0.4秒ごとの音量（M）の上から 1/4 の値とみなす。区間全体の値（I）は、途中に拍手や動画などの
+    大きい音があるとそちらに引っぱられ、中央値は間が多いと声より小さくなるため。完全な無音は数えない。"""
+    m = sorted(v for v in map(float, re.findall(r"\bM:\s*(-?[\d.]+)", log)) if v > -100)
+    if not m:
+        return 0.0
+    return min(max(DENOISE_LUFS - m[len(m) * 3 // 4], 0.0), DENOISE_MAX_GAIN)
 
 
 def find_deep_filter(p, cmd):
@@ -115,26 +131,37 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
         return ["-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(p.video)]
 
     def denoised_input(start, dur, sid, tmpdir):
-        """区間の音声を切り出して DeepFilterNet3 をかけ、その WAV を読む ffmpeg 入力引数を返す。
-        ゲインやハイパスより前の、元の音にかける。DeepFilterNet3 は 48kHz で処理するので 48kHz で切り出す。
+        """区間の音声を切り出して DeepFilterNet3 をかけ、(その WAV を読む ffmpeg 入力引数, 持ち上げた量 dB) を返す。
+        ハイパスや音量そろえより前の音にかける。DeepFilterNet3 は 48kHz で処理するので 48kHz で切り出す。
+        声が小さい録音は、かける前に持ち上げる（denoise_gain）。戻すのは audio_filter で行う。
         deep-filter の出力は 16bit の WAV なので、切り出しも 16bit にして一時ファイルを小さくする。
         aresample=first_pts=0: 録画の音声が映像より遅れて始まる（start_time > 0）とき、区間が録画の先頭にかかると
         WAV にはその遅れが残らず音が早まるので、先頭を無音で埋めて区間の開始にそろえる。"""
         raw = Path(tmpdir) / f"{sid}.wav"
         out_dir = Path(tmpdir) / "denoised"
-        print(f'.. {sid} ノイズ除去（DeepFilterNet3, atten_lim_db={denoise[sid]["atten_lim_db"]}）', flush=True)
-        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *audio_input(start, dur), "-map", "0:a:0",
-                        "-af", "aresample=first_pts=0", "-ar", "48000", "-c:a", "pcm_s16le", str(raw)], check=True, cwd=p.root)
+        source_args = [*audio_input(start, dur), "-map", "0:a:0", "-af"]
+        pre = "aresample=first_pts=0"
+        log = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", *source_args, f"{pre},ebur128=framelog=info", "-f", "null", "-"],
+                             capture_output=True, text=True, check=True, cwd=p.root).stderr
+        gain = denoise_gain(log)
+        if gain:
+            # 途中の大きい音が割れないように、-1dBFS を超える所だけリミッターで抑える。latency: リミッターの先読みの遅れを詰める
+            pre += f",volume={gain:.2f}dB,alimiter=limit=0.8913:attack=2:release=50:level=false:latency=true"
+        print(f'.. {sid} ノイズ除去（DeepFilterNet3, atten_lim_db={denoise[sid]["atten_lim_db"]}、'
+              f'かける間だけ {gain:+.1f} dB）', flush=True)
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *source_args, pre,
+                        "-ar", "48000", "-c:a", "pcm_s16le", str(raw)], check=True, cwd=p.root)
         # -D: 処理の遅れ（約30ms）を詰めて映像と合わせる。-a: 減衰の上限（dB）。100 は上限なし
         subprocess.run([deep_filter, "-D", "-a", str(denoise[sid]["atten_lim_db"]), "-o", str(out_dir), str(raw)],
                        check=True, cwd=p.root)
-        return ["-i", str(out_dir / raw.name)]
+        return ["-i", str(out_dir / raw.name)], gain
 
-    def audio_filter(ain, dur, sid):
+    def audio_filter(ain, dur, sid, raised):
         pre = f'highpass=f={c["highpass"]}' if c["highpass"] else "anull"
         if sid in denoise:
-            # deep-filter の出力は末尾が少し短くなるので、無音を足して区間の長さにそろえる
-            pre = f"apad=whole_dur={dur:.3f},{pre}"
+            # deep-filter の出力は末尾が少し短くなるので、無音を足して区間の長さにそろえ、持ち上げた分を戻す
+            undo = f"volume={-raised:.2f}dB," if raised else ""
+            pre = f"apad=whole_dur={dur:.3f},{undo}{pre}"
         # セッションごとの追加フィルタは音量を測る前に入れる
         if sid in c["audio_filters"]:
             pre += "," + c["audio_filters"][sid]
@@ -161,11 +188,11 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
         if s["id"] in denoise:
             # 中間の WAV は一時フォルダに置き、書き出しが終われば（失敗しても）消す
             with deep_filter_slots, tempfile.TemporaryDirectory(prefix="confcut-denoise-") as tmpdir:
-                encode(s, enc, start, dur, out, denoised_input(start, dur, s["id"], tmpdir))
+                encode(s, enc, start, dur, out, *denoised_input(start, dur, s["id"], tmpdir))
         else:
             encode(s, enc, start, dur, out, audio_input(start, dur))
 
-    def encode(s, enc, start, dur, out, ain):
+    def encode(s, enc, start, dur, out, ain, raised=0.0):
         tmp = out.with_name(out.stem + ".part.mp4")
         base = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
         if fix_audio:
@@ -180,7 +207,7 @@ def main(p, only=(), force=False, fix_audio=False, workers=None, audio_source=No
             if s["id"] in vfilters:
                 cmd += ["-vf", vfilters[s["id"]]]
             cmd += vcodec[enc]
-        af, measured = audio_filter(ain, dur, s["id"])
+        af, measured = audio_filter(ain, dur, s["id"], raised)
         cmd += ["-af", af, "-c:a", "aac", "-b:a", str(c["audio_bitrate"]), "-movflags", "+faststart", str(tmp)]
         loud = f"  音量 {measured:.1f} → {c['lufs']} LUFS" if measured is not None else ""
         print(f'== [{enc}] {s["id"]} {p.clock(s["start"])} {dur / 60:.1f}分{loud}', flush=True)
